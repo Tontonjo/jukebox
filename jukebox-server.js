@@ -1,5 +1,10 @@
 // ============================================================
 //  Jukebox — serveur
+//  Version : 1.16.0 (2026-12-29)
+//    1.16.0 : Mode « open party » (OPEN_PARTY, defaut true, reglable en
+//            direct dans l'admin) : les invites rejoignent avec un simple
+//            pseudo (POST /api/guest/join). Un seul pseudo par appareil,
+//            reconnu par un cookie. Les codes restent valables.
 //  Version : 1.15.0 (2026-11-01)
 //    1.15.0 : Pochette de secours : une piste de la playlist sans pochette
 //            (Soulseek sans image integree, Navidrome sans pochette, cache
@@ -232,6 +237,10 @@ const CONFIG = {
     shuffle: process.env.FALLBACK_SHUFFLE === 'true'
   },
 
+  // Open party (actif par défaut) : les invités rejoignent avec un simple
+  // pseudo. OPEN_PARTY=false : seuls les codes créés par l'admin fonctionnent.
+  openParty: process.env.OPEN_PARTY !== 'false',
+
   // Jukebox settings
   // Fondu entre deux chansons, en secondes. 0 = enchaînement sec.
   // Le morceau sortant baisse sur cette durée, le suivant monte sur la même.
@@ -255,6 +264,7 @@ const state = {
   currentTrackIndex: 0,
   isPlaying: false,
   users: new Map(), // userId -> { id, name, totalAdded, lastAddTime, resetAt, createdAt }
+  devices: new Map(), // identifiant d'appareil (cookie) -> userId
   adminTokens: new Set(),
   playbackTime: 0,
   // Incremente a chaque saut demande par l'admin : l'ecran de lecture
@@ -384,6 +394,43 @@ function createUser(name, password) {
   };
   state.users.set(user.id, user);
   return { user };
+}
+
+// ---- Appareils ----
+// Un cookie longue durée reconnaît le navigateur d'un invité : en mode open
+// party, il limite chaque appareil à un pseudo. Il fonctionne quel que soit
+// le réseau (Wi-Fi, Docker, proxy, 4G), mais une fenêtre de navigation
+// privée ou l'effacement des cookies le contourne.
+const DEVICE_COOKIE = 'jukeboxDevice';
+const DEVICE_COOKIE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function deviceIdFrom(req) {
+  const match = String(req.headers.cookie || '')
+    .match(new RegExp(`(?:^|;\\s*)${DEVICE_COOKIE}=([0-9a-f]{32})(?:;|$)`));
+  return match ? match[1] : null;
+}
+
+// Associe l'appareil à l'invité (un code saisi remplace l'association)
+function linkDevice(req, res, user) {
+  const deviceId = deviceIdFrom(req) || crypto.randomBytes(16).toString('hex');
+  state.devices.set(deviceId, user.id);
+  res.cookie(DEVICE_COOKIE, deviceId, {
+    maxAge: DEVICE_COOKIE_TTL_MS, httpOnly: true, sameSite: 'lax'
+  });
+}
+
+// Etat renvoyé à la page invité (connexion, open party, synchronisation)
+function guestView(user) {
+  return {
+    userId: user.id,
+    name: user.name,
+    canAdd: canUserAddSong(user),
+    addedSongs: pendingSongs(user).length,
+    maxSongs: userSongLimit(user),
+    cooldownMinutes: CONFIG.cooldownMinutes,
+    shortQueueSongs: CONFIG.shortQueueSongs,
+    notices: activeNotices(user)
+  };
 }
 
 function adminUserView(user) {
@@ -2769,6 +2816,7 @@ app.get('/api/config', (req, res) => {
     cooldownMinutes: CONFIG.cooldownMinutes,
     shortQueueSongs: CONFIG.shortQueueSongs,
     maxSongMinutes: CONFIG.maxSongMinutes,
+    openParty: CONFIG.openParty,
     searchMaxMs: searchMaxDurationMs(),
     fadeSeconds: CONFIG.fadeSeconds,
     guestUrl: guestUrl(req),
@@ -2806,16 +2854,33 @@ app.post('/api/guest/login', (req, res) => {
   if (!user) {
     return res.status(403).json({ error: "Code inconnu — demandez le vôtre à l'organisateur" });
   }
-  res.json({
-    userId: user.id,
-    name: user.name,
-    canAdd: canUserAddSong(user),
-    addedSongs: pendingSongs(user).length,
-    maxSongs: userSongLimit(user),
-    cooldownMinutes: CONFIG.cooldownMinutes,
-    shortQueueSongs: CONFIG.shortQueueSongs,
-    notices: activeNotices(user)
-  });
+  linkDevice(req, res, user);
+  res.json(guestView(user));
+});
+
+// Open party : l'invité choisit son pseudo, sans code. Un appareil déjà
+// inscrit retrouve son pseudo (existing: true), quel que soit celui demandé.
+app.post('/api/guest/join', (req, res) => {
+  if (!CONFIG.openParty) {
+    return res.status(403).json({ error: "L'accès libre est fermé : demandez un code à l'organisateur" });
+  }
+
+  const known = findUserById(state.devices.get(deviceIdFrom(req)));
+  if (known) return res.json(Object.assign({ existing: true }, guestView(known)));
+
+  const name = normalizeName(req.body && req.body.name);
+  if (!name) return res.status(400).json({ error: 'Entrez un pseudo' });
+  // « Admin » signe les ajouts de l'organisateur sur l'écran de lecture
+  if (nameKey(name) === 'admin' || findUserByName(name)) {
+    return res.status(409).json({ error: 'Ce pseudo est déjà pris, choisissez-en un autre' });
+  }
+
+  const result = createUser(name);
+  if (result.error) return res.status(400).json({ error: result.error });
+
+  linkDevice(req, res, result.user);
+  console.log(`🎉 Open party : ${result.user.name} a rejoint la soirée`);
+  res.json(guestView(result.user));
 });
 
 // Infos d'un utilisateur
@@ -2825,16 +2890,7 @@ app.get('/api/guest/info/:userId', (req, res) => {
     return res.status(403).json({ error: 'Utilisateur non autorisé' });
   }
 
-  res.json({
-    userId: user.id,
-    name: user.name,
-    canAdd: canUserAddSong(user),
-    addedSongs: pendingSongs(user).length,
-    maxSongs: userSongLimit(user),
-    cooldownMinutes: CONFIG.cooldownMinutes,
-    shortQueueSongs: CONFIG.shortQueueSongs,
-    notices: activeNotices(user)
-  });
+  res.json(guestView(user));
 });
 
 // ============= ECRAN DE LECTURE : FIL D'EVENEMENTS =============
@@ -3181,6 +3237,7 @@ app.get('/api/admin/settings', (req, res) => {
     cooldownMinutes: CONFIG.cooldownMinutes,
     shortQueueSongs: CONFIG.shortQueueSongs,
     maxSongMinutes: CONFIG.maxSongMinutes,
+    openParty: CONFIG.openParty,
     fadeSeconds: CONFIG.fadeSeconds,
     soulseekSearchSeconds: Math.round(CONFIG.soulseek.searchTimeMs / 1000)
   });
@@ -3222,6 +3279,13 @@ app.put('/api/admin/settings', (req, res) => {
     CONFIG.maxSongMinutes = Math.round(duree * 10) / 10;
   }
 
+  if (body.openParty !== undefined) {
+    if (typeof body.openParty !== 'boolean') {
+      return res.status(400).json({ error: 'Open party : true ou false attendu' });
+    }
+    CONFIG.openParty = body.openParty;
+  }
+
   if (body.fadeSeconds !== undefined) {
     const fade = Number(body.fadeSeconds);
     if (!Number.isFinite(fade) || fade < 0 || fade > 15) {
@@ -3240,6 +3304,7 @@ app.put('/api/admin/settings', (req, res) => {
 
   console.log(`⚙ Réglages mis à jour : max=${CONFIG.maxSongsPerUser}, cooldown=${CONFIG.cooldownMinutes}min,`
     + ` file courte=${CONFIG.shortQueueSongs}, durée max=${CONFIG.maxSongMinutes}min, fondu=${CONFIG.fadeSeconds}s,`
+    + ` open party=${CONFIG.openParty ? 'oui' : 'non'},`
     + ` recherche Soulseek=${CONFIG.soulseek.searchTimeMs / 1000}s`);
 
   res.json({
@@ -3248,6 +3313,7 @@ app.put('/api/admin/settings', (req, res) => {
     cooldownMinutes: CONFIG.cooldownMinutes,
     shortQueueSongs: CONFIG.shortQueueSongs,
     maxSongMinutes: CONFIG.maxSongMinutes,
+    openParty: CONFIG.openParty,
     fadeSeconds: CONFIG.fadeSeconds,
     soulseekSearchSeconds: Math.round(CONFIG.soulseek.searchTimeMs / 1000)
   });
@@ -3434,7 +3500,12 @@ app.get('/api/admin/users', (req, res) => {
   const users = Array.from(state.users.values())
     .sort((a, b) => a.createdAt - b.createdAt)
     .map(adminUserView);
-  res.json({ users, maxSongs: CONFIG.maxSongsPerUser, cooldownMinutes: CONFIG.cooldownMinutes });
+  res.json({
+    users,
+    openParty: CONFIG.openParty,
+    maxSongs: CONFIG.maxSongsPerUser,
+    cooldownMinutes: CONFIG.cooldownMinutes
+  });
 });
 
 // Ajouter un utilisateur
@@ -4226,7 +4297,9 @@ app.listen(PORT, async () => {
     console.log('- YouTube Music (dernier repli): désactivé (YOUTUBE_ENABLED=true pour l\'activer)');
   }
 
-  console.log('- Accès invité: liste d\'utilisateurs gérée depuis /admin');
+  console.log(`- Accès invité: ${CONFIG.openParty
+    ? 'open party (pseudo libre), ou code donné par l\'admin'
+    : 'liste d\'utilisateurs gérée depuis /admin'}`);
   const effets = [['Ajoutée par', 'addedBy'], ['annonce des ajouts', 'addToast'],
     ['réactions', 'reactions'], ['message de veille', 'standby']]
     .filter(([, cle]) => CONFIG.display[cle]).map(([nom]) => nom);

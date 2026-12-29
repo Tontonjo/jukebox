@@ -1,6 +1,6 @@
 # 🎵 Jukebox — déploiement et dépannage
 
-> **Jukebox 1.14.0** · doc rév. 5 — 1er novembre 2026
+> **Jukebox 1.16.0** · doc rév. 6 · 29 décembre 2026
 > Prérequis : Node.js ≥ 18, Nginx, en option Navidrome et `sockseek` (à installer
 > séparément). Démarrage express : [QUICK_START.md](QUICK_START.md) · HTTPS :
 > [SSL.md](SSL.md) · toutes les variables : [`.env.example`](.env.example)
@@ -89,6 +89,12 @@ régénérable avec 🔑 — l'ancien cesse aussitôt de fonctionner. Ils vivent
 mémoire, en clair, pour que l'organisateur puisse les relire : rien sur disque,
 tout disparaît au redémarrage. Ce sont des codes de soirée, pas des mots de passe
 personnels.
+
+**Open party** : `OPEN_PARTY` (`true` par défaut), modifiable en direct dans
+/admin. Les invités rejoignent avec un pseudo, sans code, à raison d'un pseudo par
+appareil (cookie `jukeboxDevice`, 30 jours). Aucun réglage réseau n'est nécessaire
+(Docker, proxy, 4G). Comme les autres réglages, il vit en mémoire : après
+redémarrage, le `.env` reprend la main.
 
 **Quotas** — `MAX_SONGS_PER_USER` (3 par défaut, viser 3–5 en soirée),
 `COOLDOWN_MINUTES` (5 par défaut, 2–10 selon la taille) et `SHORT_QUEUE_SONGS`

@@ -1,6 +1,6 @@
 # 🚀 Jukebox — démarrage rapide
 
-> **Jukebox 1.13.0** · doc rév. 4 — 1er novembre 2026
+> **Jukebox 1.16.0** · doc rév. 5 · 29 décembre 2026
 > Node.js ≥ 18 requis. Vue d'ensemble : [README.md](README.md) · production :
 > [DEPLOYMENT.md](DEPLOYMENT.md)
 
@@ -18,15 +18,16 @@ activer le son » s'affiche — un clic, une seule fois.
 
 **2. Admin — `/admin`** (mot de passe, `admin123` par défaut)
 
-Ajoutez les invités dans la colonne « Utilisateurs autorisés ». Chacun reçoit un
+Par défaut (**Open party**), les invités entrent avec un simple pseudo : rien à
+préparer. Pour exiger des codes, décochez « Open party », puis ajoutez les invités dans la colonne « Utilisateurs autorisés ». Chacun reçoit un
 **code** : saisissez-le ou laissez le champ vide pour un tirage au sort. Il
 s'affiche sous le nom et se copie d'un clic. Partagez ensuite le lien invité
 (bouton « Copier le lien ») ou laissez scanner le QR code.
 
 **3. Invité — `/guest`** ou QR code
 
-Le code seul identifie la personne — aucun nom à taper. Sans code valide, ni
-recherche ni ajout.
+En **Open party**, un pseudo suffit, un seul par appareil. Sinon, le code seul
+identifie la personne : sans code valide, ni recherche ni ajout.
 
 ## Contrôles admin
 
@@ -74,8 +75,8 @@ SESSION_DURATION=120     # minutes avant réinitialisation de session
 
 1. Changer `ADMIN_PASSWORD` dans `.env`.
 2. Utiliser un reverse proxy.
-3. Ne créer que les invités nécessaires — la liste est vide au démarrage
-   (personne ne peut rien ajouter) et repart de zéro à chaque redémarrage.
+3. Mettre `OPEN_PARTY=false` pour réserver l'accès aux invités créés par l'admin.
+   La liste est vide au démarrage et repart de zéro à chaque redémarrage.
 4. Activer le rate limiting (section « Rate limiting » de `nginx.conf`).
 
 ## Aide rapide

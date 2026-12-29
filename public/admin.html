@@ -1,6 +1,11 @@
 <!DOCTYPE html>
 <!-- ═══════════════════════════════════════════════════════════════
      Jukebox — page Admin
+     Version 1.7.0 (29.12.2026)
+       1.7.0  Interrupteur « Open party » dans la colonne des utilisateurs :
+              les invités rejoignent avec un pseudo, sans code.
+              Quotas dynamiques activés par défaut ; ils n'envoient plus que
+              le quota et le délai, une fois les réglages du serveur chargés.
      Version 1.6.3 (24.12.2026)
        1.6.3  Recherche sur mobile : titre et artiste affichés en entier,
               sur plusieurs lignes si besoin.
@@ -530,6 +535,32 @@
     .users-section {
       display: flex;
       flex-direction: column;
+    }
+
+    .open-party {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin-bottom: 15px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .open-party input {
+      accent-color: var(--neon);
+      width: 15px;
+      height: 15px;
+      margin-top: 1px;
+      flex: none;
+      cursor: pointer;
+    }
+
+    .open-party em {
+      display: block;
+      font-style: normal;
+      font-size: 10px;
+      color: var(--muted);
+      margin-top: 2px;
     }
 
     .users-section input[type="text"] {
@@ -1390,6 +1421,12 @@
         <span id="userCount">0</span>
       </h2>
 
+      <label class="open-party">
+        <input type="checkbox" id="openParty" onchange="setOpenParty(this)">
+        <span>🎉 Open party<em>les invités rejoignent avec un simple pseudo, un seul par appareil ;
+          les codes restent valables</em></span>
+      </label>
+
       <div class="status-box" style="margin-bottom: 15px;">
         Chaque personne reçoit un <strong>code</strong>, qu'elle saisit seule sur la
         page <strong>/guest</strong> : c'est lui qui l'identifie, il n'y a pas de nom
@@ -1664,6 +1701,7 @@
         const response = await adminFetch(`${API_BASE}/admin/users`);
         const data = await response.json();
         const users = data.users || [];
+        document.getElementById('openParty').checked = Boolean(data.openParty);
 
         derniersUtilisateurs = users;
         afficherRecommandations();
@@ -1673,7 +1711,11 @@
 
         const listEl = document.getElementById('usersList');
         if (users.length === 0) {
-          listEl.innerHTML = '<div style="text-align: center; color: rgba(255,255,255,0.38); padding: 20px; font-size: 12px;">Aucun utilisateur autorisé.<br>Personne ne peut ajouter de musique.</div>';
+          listEl.innerHTML = '<div style="text-align: center; color: rgba(255,255,255,0.38); padding: 20px; font-size: 12px;">'
+            + (data.openParty
+              ? 'Aucun invité pour le moment.<br>Ils apparaîtront ici en rejoignant.'
+              : 'Aucun utilisateur autorisé.<br>Personne ne peut ajouter de musique.')
+            + '</div>';
           return;
         }
 
@@ -1698,6 +1740,30 @@
       } catch (error) {
         if (error.message !== 'unauthorized') console.error('Error loading users:', error);
       }
+    }
+
+    // Open party : applique tout de suite, sans passer par « Appliquer »
+    async function setOpenParty(box) {
+      const errorEl = document.getElementById('userError');
+      errorEl.style.display = 'none';
+      box.disabled = true;
+      try {
+        const response = await adminFetch(`${API_BASE}/admin/settings`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ openParty: box.checked })
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      } catch (error) {
+        box.checked = !box.checked;
+        if (error.message !== 'unauthorized') {
+          errorEl.textContent = 'Open party : réglage non enregistré';
+          errorEl.style.display = 'block';
+        }
+      } finally {
+        box.disabled = false;
+      }
+      loadUsers();
     }
 
     function formatClock(totalSeconds) {
@@ -1745,6 +1811,13 @@
         document.getElementById('setMaxDuration').value = data.maxSongMinutes;
         document.getElementById('setFade').value = data.fadeSeconds;
         document.getElementById('setSoulseekSearch').value = data.soulseekSearchSeconds;
+        settingsLoaded = true;
+        // Pilotage automatique actif d'office : les quotas de départ sont
+        // mis de côté, ils seront rétablis à l'arrêt.
+        if (autoQuotas && !quotasManuels) {
+          memoriserQuotasManuels(lireQuotasChamps());
+          majAffichageAuto();
+        }
         afficherRecommandations();   // les pastilles se comparent aux valeurs fraîches
       } catch (error) {
         if (error.message !== 'unauthorized') console.error('Settings load error:', error);
@@ -2935,6 +3008,7 @@
     const AUTO_ZONE_MORTE = 0.6;     // écart de quota en dessous duquel on ne touche à rien
 
     let autoQuotas = false;
+    let settingsLoaded = false;   // champs remplis avec les valeurs du serveur
     let autoDernierAjustement = 0;
     let autoResume = '';
     let autoEnCours = false;
@@ -3027,14 +3101,11 @@
       afficherRecommandations();
     }
 
-    // Envoie quota et délai au serveur en gardant file courte, fondu et recherche tels quels
+    // Envoie quota et délai seulement : le serveur garde les autres réglages
     async function envoyerQuotas(quota, delai) {
       const corps = {
         maxSongsPerUser: quota,
-        cooldownMinutes: delai,
-        shortQueueSongs: Number(document.getElementById('setShortQueue').value),
-        fadeSeconds: Number(document.getElementById('setFade').value),
-        soulseekSearchSeconds: Number(document.getElementById('setSoulseekSearch').value)
+        cooldownMinutes: delai
       };
       const response = await adminFetch(`${API_BASE}/admin/settings`, {
         method: 'PUT',
@@ -3045,7 +3116,7 @@
     }
 
     async function verifierAutoQuotas() {
-      if (!autoQuotas || autoEnCours || !adminToken) return;
+      if (!autoQuotas || !settingsLoaded || autoEnCours || !adminToken) return;
       if (!derniersUtilisateurs || !dernierePlaylist) return;
       if (derniersUtilisateurs.length === 0) {
         autoResume = 'Aucun invité inscrit : rien à ajuster pour l\'instant.';
@@ -3105,7 +3176,8 @@
           b.classList.toggle('active', Number(b.dataset.cible) === cibleMemorisee));
       }
 
-      case_.checked = localStorage.getItem('jukeboxAutoQuotas') === '1';
+      // Actif par défaut, sauf si l'admin l'a désactivé sur ce navigateur
+      case_.checked = localStorage.getItem('jukeboxAutoQuotas') !== '0';
       autoQuotas = case_.checked;
 
       // Une soirée qui reprend après un rechargement de page retrouve

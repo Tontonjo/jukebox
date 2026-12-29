@@ -1,6 +1,6 @@
 # 🎵 Jukebox
 
-> **Jukebox 1.15.0** · doc rév. 18 · 1er novembre 2026
+> **Jukebox 1.16.0** · doc rév. 19 · 29 décembre 2026
 
 Jukebox web pour les soirées : un **écran de lecture** branché aux enceintes, un
 **panneau admin** qui commande tout, une **page invité** où les personnes
@@ -32,7 +32,7 @@ disparaissent au redémarrage — c'est voulu, l'outil est fait pour une soirée
 |------|------|
 | `/` **lecteur** | Affiche et joue. Aucun bouton : pochette, paroles synchronisées (LRClib), playlist recentrée, QR code d'invitation |
 | `/admin` **régie** | Seul poste de commande : lecture, playlist, invités, quotas, réglages à chaud |
-| `/guest` **invité** | Recherche et ajout, réservés aux personnes inscrites, sous quota et cooldown |
+| `/guest` **invité** | Recherche et ajout, ouverts à tous avec un pseudo (open party) ou réservés aux codes de l'admin, sous quota et cooldown |
 
 Fondu enchaîné réglable, reprise auto après coupure de flux (3 tentatives puis
 piste suivante), connexion invité par code unique sans nom à saisir, quota
@@ -183,6 +183,7 @@ Tout dans `.env`, commenté en détail dans [`.env.example`](.env.example).
 | `NAVIDROME_ENABLED` | `false` *(Docker : automatique)* | Active la source principale. Sous Docker, vide = activée si `NAVIDROME_USER` et `NAVIDROME_PASS` sont renseignés |
 | `NAVIDROME_URL` | `http://localhost:4533` | URL du serveur |
 | `NAVIDROME_USER` / `NAVIDROME_PASS` | — | Identifiants |
+| `OPEN_PARTY` 🔥 | `true` | Open party : les invités rejoignent avec un simple pseudo, un seul par appareil. `false` = codes créés par l'admin obligatoires |
 | `MAX_SONGS_PER_USER` 🔥 | `3` | Chansons en attente max par invité (place libérée quand la chanson passe). Rattrapage jusqu'à 2 × cette valeur si un autre invité en a plus en attente |
 | `COOLDOWN_MINUTES` 🔥 | `5` | Délai entre deux ajouts |
 | `SHORT_QUEUE_SONGS` 🔥 | `2` | File courte : sous ce nombre de chansons à venir, quota et cooldown ignorés (`0` = désactivé) |
@@ -291,6 +292,18 @@ copier le lien invité, piloter la lecture, choisir la musique d'attente.
 Sans code valide : 403. Code insensible à la casse et aux espaces,
 réinitialisable par l'admin.
 
+**Open party** (actif par défaut) : les invités choisissent leur pseudo, sans
+code. Pour exiger des codes, décochez la case en haut de la colonne des
+utilisateurs dans `/admin`, ou mettez `OPEN_PARTY=false`.
+Un appareil déjà inscrit retrouve toujours son pseudo ; l'admin peut le renommer
+ou le retirer (l'appareil peut alors s'inscrire à nouveau). Les codes restent
+valables. À la désactivation, les invités déjà connectés gardent leur accès, les
+nouveaux ont besoin d'un code.
+
+**Quotas dynamiques** (actifs par défaut) : la page `/admin` ajuste seule le
+quota et le délai, tant qu'elle reste ouverte. Décochez la case pour revenir aux
+quotas manuels ; le choix est mémorisé dans le navigateur.
+
 **Lecteur** — ouvrir `/` sur la machine branchée aux enceintes, **par son adresse
 réseau** et non `localhost`, sinon le QR code retombe sur une IP détectée. Un clic
 sur le voile « Cliquez pour activer le son » débloque l'audio au premier
@@ -346,6 +359,11 @@ install.sh            # installation assistée     test-services.js
 - Les codes invités sont en clair en mémoire, pour que l'organisateur puisse les
   relire. Rien sur disque, tout disparaît au redémarrage : ce sont des codes de
   soirée, pas des mots de passe personnels.
+- Jukebox accessible depuis Internet : mettez `OPEN_PARTY=false`, sinon toute
+  personne ayant l'adresse peut ajouter des chansons.
+- Open party : la limite d'un pseudo par appareil repose sur un cookie. Elle
+  fonctionne sur tous les réseaux, mais la navigation privée ou l'effacement des
+  cookies la contourne.
 - N'exposez pas `/admin` publiquement sans restriction IP ou `auth_basic` Nginx.
 
 ## Dépannage

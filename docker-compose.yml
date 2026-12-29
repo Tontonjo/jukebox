@@ -1,6 +1,7 @@
 # ============= JUKEBOX - DOCKER COMPOSE =============
-# Version 1.8.0 - last updated: 1 November 2026
+# Version 1.9.0 - last updated: 29 December 2026
 # Changelog:
+#   1.9.0 - OPEN_PARTY: guests join with a nickname only (default true).
 #   1.8.0 - PRIORITY_FIRST_SONGS: first N songs of a guest go first in their round (default 1).
 #   1.7.0 - MAX_SONG_MINUTES: max length of a guest song (default 8, 0 = no limit).
 #   1.6.0 - SHORT_QUEUE_SONGS replaces QUOTA_WINDOW_MINUTES (quota now counts
@@ -78,6 +79,7 @@ services:
       # Leave empty to let the server work it out by itself.
       PUBLIC_URL: ${PUBLIC_URL:-}
       FADE_SECONDS: ${FADE_SECONDS:-3}
+      OPEN_PARTY: ${OPEN_PARTY:-true}
       MAX_SONGS_PER_USER: ${MAX_SONGS_PER_USER:-3}
       COOLDOWN_MINUTES: ${COOLDOWN_MINUTES:-5}
       SHORT_QUEUE_SONGS: ${SHORT_QUEUE_SONGS:-2}

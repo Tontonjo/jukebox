@@ -1,5 +1,7 @@
 <!DOCTYPE html>
-<!-- Jukebox — page invite — Version 1.8.1 (2026-12-24)
+<!-- Jukebox : page invite. Version 1.9.0 (2026-12-29)
+     1.9.0 : Mode « open party » : connexion avec un simple pseudo quand
+             l'organisateur l'active. « J'ai un code » reste disponible.
      1.8.1 : Recherche sur mobile : le titre s'affiche en entier, sur
              plusieurs lignes si besoin, avec l'artiste et la duree dessous.
      1.8.0 — Duree max (MAX_SONG_MINUTES) : resultats trop longs grises,
@@ -172,6 +174,19 @@
     .code-input::placeholder {
       letter-spacing: normal;
       font-weight: 400;
+    }
+
+    /* Bascule pseudo / code (open party) */
+    .login-switch {
+      display: block;
+      margin: 0 auto;
+      padding: 6px 10px;
+      background: none;
+      border: none;
+      box-shadow: none;
+      color: #aaa;
+      font-size: 12px;
+      text-decoration: underline;
     }
 
     input[type="text"] {
@@ -658,9 +673,9 @@
 
     <!-- Choix de l'utilisateur -->
     <div class="card" id="loginCard">
-      <div class="section-title">🔑 Entrez votre code</div>
+      <div class="section-title" id="loginTitle">🔑 Entrez votre code</div>
 
-      <div class="info-box">
+      <div class="info-box" id="loginInfo">
         Entrez le code que l'organisateur vous a donné. Il vous identifie :
         inutile de saisir votre nom.
       </div>
@@ -669,8 +684,13 @@
         <input type="text" id="codeInput" class="code-input" maxlength="40"
                autocomplete="off" autocapitalize="characters" spellcheck="false"
                placeholder="Votre code">
-        <button id="joinBtn" onclick="joinByCode()">Entrer</button>
+        <input type="text" id="nameInput" maxlength="40" style="display: none;"
+               autocomplete="nickname" spellcheck="false" placeholder="Votre pseudo">
+        <button id="joinBtn" onclick="join()">Entrer</button>
       </div>
+
+      <button type="button" class="login-switch" id="loginSwitch" style="display: none;"
+              onclick="toggleLoginMode()"></button>
 
       <div id="loginError" class="info-box error" style="display: none; margin-top: 15px;"></div>
     </div>
@@ -774,7 +794,110 @@
       el.innerHTML = escapeHtml(message);
     }
 
-    // ============= CONNEXION PAR CODE =============
+    // ============= CONNEXION =============
+    // Par code, ou par pseudo quand l'organisateur a ouvert la soirée
+    let openParty = false;
+    let preferCode = false;        // open party, mais l'invité a un code
+
+    const LOGIN_TEXTS = {
+      code: {
+        title: '🔑 Entrez votre code',
+        info: "Entrez le code que l'organisateur vous a donné. Il vous identifie : inutile de saisir votre nom.",
+        switchTo: 'Rejoindre avec un pseudo'
+      },
+      name: {
+        title: '🎉 Choisissez votre pseudo',
+        info: 'La soirée est ouverte à tous : entrez un pseudo et ajoutez vos chansons. Un seul pseudo par appareil.',
+        switchTo: "J'ai un code"
+      }
+    };
+
+    function joiningByName() {
+      return openParty && !preferCode;
+    }
+
+    function renderLogin() {
+      const byName = joiningByName();
+      const texts = LOGIN_TEXTS[byName ? 'name' : 'code'];
+      document.getElementById('loginTitle').textContent = texts.title;
+      document.getElementById('loginInfo').textContent = texts.info;
+      document.getElementById('nameInput').style.display = byName ? '' : 'none';
+      document.getElementById('codeInput').style.display = byName ? 'none' : '';
+      const switchBtn = document.getElementById('loginSwitch');
+      switchBtn.textContent = texts.switchTo;
+      switchBtn.style.display = openParty ? '' : 'none';
+    }
+
+    function toggleLoginMode() {
+      preferCode = !preferCode;
+      showLoginError('');
+      renderLogin();
+      focusLogin();
+    }
+
+    function focusLogin() {
+      document.getElementById(joiningByName() ? 'nameInput' : 'codeInput').focus();
+    }
+
+    async function loadConfig() {
+      const config = await (await fetch(`${API_BASE}/config`)).json();
+      openParty = Boolean(config.openParty);
+      renderLogin();
+      return config;
+    }
+
+    function join() {
+      return joiningByName() ? joinByName() : joinByCode();
+    }
+
+    // Session ouverte par le serveur : memorisee, puis page de recherche
+    function enterSession(data) {
+      currentUserId = data.userId;
+      currentUserName = data.name;
+      localStorage.setItem('jukeboxUserId', currentUserId);
+      showLoginError('');
+      updateUI();
+      showUserInfo(data);
+      loadAddedSongs();
+    }
+
+    async function joinByName() {
+      const input = document.getElementById('nameInput');
+      const btn = document.getElementById('joinBtn');
+      const name = input.value.trim();
+      if (!name) {
+        showLoginError('Entrez un pseudo');
+        return;
+      }
+
+      btn.disabled = true;
+      try {
+        const response = await fetch(`${API_BASE}/guest/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          showLoginError(data.error || 'Connexion impossible');
+          // Mode ferme entre-temps : la page repasse a la saisie du code
+          if (response.status === 403) await loadConfig();
+          return;
+        }
+        input.value = '';
+        enterSession(data);
+        if (data.existing && data.name !== name) {
+          showUserMessage(
+            `Cet appareil est déjà inscrit sous le pseudo « ${escapeHtml(data.name)} ».`, '', 8000);
+        }
+      } catch (error) {
+        console.error('Join error:', error);
+        showLoginError('Erreur de connexion au serveur');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     async function joinByCode() {
       const input = document.getElementById('codeInput');
       const btn = document.getElementById('joinBtn');
@@ -800,15 +923,8 @@
           return;
         }
 
-        currentUserId = data.userId;
-        currentUserName = data.name;
-        localStorage.setItem('jukeboxUserId', currentUserId);
-
-        showLoginError('');
         input.value = '';
-        updateUI();
-        showUserInfo(data);
-        loadAddedSongs();
+        enterSession(data);
       } catch (error) {
         console.error('Login error:', error);
         showLoginError('Erreur de connexion au serveur');
@@ -829,14 +945,7 @@
         }
 
         const data = await response.json();
-        currentUserId = data.userId;
-        currentUserName = data.name;
-        localStorage.setItem('jukeboxUserId', currentUserId);
-
-        showLoginError('');
-        updateUI();
-        showUserInfo(data);
-        loadAddedSongs();
+        enterSession(data);
       } catch (error) {
         console.error('Error joining session:', error);
         showLoginError('Erreur de connexion au serveur');
@@ -1480,7 +1589,7 @@
       currentUserName = null;
       localStorage.removeItem('jukeboxUserId');
       updateUI();
-      document.getElementById('codeInput').focus();
+      focusLogin();
     }
 
     document.addEventListener('keypress', (e) => {
@@ -1488,8 +1597,8 @@
         // Entree pendant une recherche : on l'annule et on relance la nouvelle
         searchSongs(true);
       }
-      if (e.key === 'Enter' && e.target.id === 'codeInput') {
-        joinByCode();
+      if (e.key === 'Enter' && (e.target.id === 'codeInput' || e.target.id === 'nameInput')) {
+        join();
       }
     });
 
@@ -1499,7 +1608,7 @@
 
       // Duree max d'une recherche cote serveur -> echelle de la barre
       try {
-        const config = await (await fetch(`${API_BASE}/config`)).json();
+        const config = await loadConfig();
         if (config && config.searchMaxMs > 0) searchMaxMs = config.searchMaxMs;
         if (config && config.display && config.display.reactions) {
           reactionsList = config.display.reactionsList || [];
@@ -1520,6 +1629,9 @@
         if (currentUserId) {
           refreshUserInfo();
           loadAddedSongs();
+        } else {
+          // L'organisateur peut ouvrir ou fermer l'open party en cours de soiree
+          loadConfig().catch(() => {});
         }
       }, 15000);
     })();
