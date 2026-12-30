@@ -1,7 +1,9 @@
 #!/bin/sh
 # ============= JUKEBOX - DOCKER ENTRYPOINT =============
-# Version 1.3.0 - last updated: 29 October 2026
+# Version 1.4.0 - last updated: 29 December 2026
 # Changelog:
+#   1.4.0 - Prefers MP3 files (200 kbps and more) again: sockseek 4 no longer
+#           has this preference by default.
 #   1.3.0 - Startup line also shows the optional YouTube Music source
 #           (YOUTUBE_ENABLED, off unless set to true).
 #   1.2.0 - Each source is enabled as soon as its credentials are given:
@@ -25,6 +27,8 @@ CONF_FILE="$CONF_DIR/sockseek.conf"
 if [ -n "$SOULSEEK_USER" ] && [ -n "$SOULSEEK_PASS" ]; then
     mkdir -p "$CONF_DIR"
     printf 'username = %s\npassword = %s\n' "$SOULSEEK_USER" "$SOULSEEK_PASS" > "$CONF_FILE"
+    # Ranking preferences, not filters: other files stay available
+    printf 'pref-format = mp3\npref-min-bitrate = 200\npref-max-bitrate = 2500\npref-max-samplerate = 48000\n' >> "$CONF_FILE"
     chmod 600 "$CONF_FILE"
 fi
 

@@ -1,5 +1,25 @@
 // ============================================================
 //  Jukebox — serveur
+//  Version : 1.18.1 (2026-12-29)
+//    1.18.1 : sockseek 4 : un utilisateur injoignable faisait attendre sans
+//            fin (nouvel essai interne toutes les 3 minutes). L'echec est de
+//            nouveau immediat, les autres sources prennent le relais. Dernier
+//            essai apres 30 s si le serveur Soulseek tardait a repondre.
+//            Fichiers verrouilles ecartes, fichier refuse non redemande.
+//            « Artiste - Album - 05 - Titre » : titre correctement lu. Noms
+//            de fichiers contenant + ou % transmis correctement.
+//  Version : 1.18.0 (2026-12-29)
+//    1.18.0 : Compatible avec sockseek 4 (et toujours avec la 3) : son demon
+//            exige une authentification, desactivee ici (--no-auth) car il
+//            n'ecoute que sur cette machine.
+//  Version : 1.17.0 (2026-12-29)
+//    1.17.0 : Ajout par un invite : la chanson n'entre dans la playlist
+//            qu'une fois telechargee (reponse 202, suivi par
+//            GET /api/playlist/add/:userId, un seul ajout a la fois).
+//            Telechargement rate : 2e essai, puis une fois chez un autre
+//            utilisateur Soulseek, puis YouTube Music si active. Une autre
+//            source n'est prise que si c'est exactement le meme
+//            enregistrement (isSameRecording). Vraie cause dans le journal.
 //  Version : 1.16.0 (2026-12-29)
 //    1.16.0 : Mode « open party » (OPEN_PARTY, defaut true, reglable en
 //            direct dans l'admin) : les invites rejoignent avec un simple
@@ -429,7 +449,9 @@ function guestView(user) {
     maxSongs: userSongLimit(user),
     cooldownMinutes: CONFIG.cooldownMinutes,
     shortQueueSongs: CONFIG.shortQueueSongs,
-    notices: activeNotices(user)
+    notices: activeNotices(user),
+    // Ajout encore en cours : la page rechargée reprend l'attente
+    addJob: user.addJob && user.addJob.state === 'pending' ? addJobView(user) : null
   };
 }
 
@@ -851,6 +873,12 @@ function journaliserSockseek(flux, prefixe) {
   });
 }
 
+// Numéro de version majeure de sockseek (0 si inconnue)
+function sockseekMajor() {
+  const match = String(CONFIG.soulseek.version || '').match(/(\d+)\.\d+/);
+  return match ? Number(match[1]) : 0;
+}
+
 async function startSockseekDaemon() {
   if (!CONFIG.soulseek.autostart) return 'désactivé';
   if (!CONFIG.soulseek.remote) return 'autonome';   // pas de démon voulu
@@ -864,9 +892,14 @@ async function startSockseekDaemon() {
   if (await portOuvert(cible.host, cible.port)) return 'déjà lancé';
 
   const hote = cible.host === 'localhost' ? '127.0.0.1' : cible.host;
+  const args = ['daemon', '--server-ip', hote, '--server-port', String(cible.port)];
+  // Depuis la version 4, le démon refuse de démarrer sans mot de passe. Il
+  // n'écoute que sur cette machine, l'accès libre convient (option inconnue en 3).
+  if (sockseekMajor() >= 4) args.push('--no-auth');
+
   const enfant = spawn(
     CONFIG.soulseek.sockseekPath,
-    ['daemon', '--server-ip', hote, '--server-port', String(cible.port)],
+    args,
     { stdio: ['ignore', 'pipe', 'pipe'] }
   );
 
@@ -966,6 +999,13 @@ function guessMetadata(filePath) {
     .replace(/^\s*0\d\s+/, '')
     .trim();
   const parts = cleaned.split(/\s+-\s+/);
+
+  // "Artiste - Album - 05 - Titre" : le titre suit le numéro de piste
+  const numero = parts.findIndex((part, i) => i > 0 && i < parts.length - 1
+    && /^(?:(?:cd|disc|disque)?\s*-?\s*\d{1,2}|\d{1,2}-\d{1,2})$/i.test(part.trim()));
+  if (numero > 0) {
+    return { artist: parts[0].trim(), title: parts.slice(numero + 1).join(' - ').trim() };
+  }
 
   if (parts.length >= 2) {
     return { artist: parts[0].trim(), title: parts.slice(1).join(' - ').trim() };
@@ -1094,7 +1134,10 @@ async function searchSoulseek(query, signal) {
   try {
     const stdout = await runSockseek(
       [sent, '--print', 'json-all',
-       '--search-timeout', String(CONFIG.soulseek.searchTimeMs)].concat(remoteArgs()),
+       '--search-timeout', String(CONFIG.soulseek.searchTimeMs)]
+        // Fichiers réservés aux amis de leur propriétaire : refusés au téléchargement
+        .concat(sockseekMajor() >= 4 ? ['--exclude-locked'] : [])
+        .concat(remoteArgs()),
       // Marge de sécurité interne pour le processus (démarrage, parsing…),
       // au-delà du délai de recherche lui-même. Purement technique : elle
       // n'est jamais montrée à l'invité (cf. searchMaxDurationMs).
@@ -1142,7 +1185,11 @@ async function searchSoulseek(query, signal) {
     results.sort((a, b) => (a.freeSlot === b.freeSlot) ? 0 : (a.freeSlot ? -1 : 1));
 
     const selected = results.slice(0, CONFIG.soulseek.maxResults);
-    for (const track of selected) remoteResults.set(track.id, track);
+    // On retient plus de résultats qu'on n'en montre : ils servent de source
+    // de rechange si le téléchargement choisi échoue
+    for (const track of results.slice(0, Math.max(100, selected.length))) {
+      remoteResults.set(track.id, track);
+    }
 
     return selected;
   } catch (error) {
@@ -1168,7 +1215,7 @@ function explainSockseekError(message) {
       '\n     puis redémarrez le démon (sockseek daemon).';
   }
 
-  if (/refused|ECONNREFUSED|could not connect/i.test(text)) {
+  if (/connection refused|ECONNREFUSED|could not connect/i.test(text)) {
     return text +
       `\n  → Démon injoignable sur ${CONFIG.soulseek.remote}.` +
       '\n     Lancez-le (sockseek daemon --server-port 5030),' +
@@ -1514,12 +1561,15 @@ function findAudioFile(dir) {
   return best ? best.file : null;
 }
 
-function queueDownload(track) {
-  if (downloads.has(track.id)) return;
-  if (servirDepuisCache(track)) return;   // deja joue : pas de telechargement
-  if (!downloadPossible(track)) return;
+// suivi (facultatif) : { onStep(etape), onDone(erreur | null) }, pour un
+// ajout d'invité qui attend la fin du téléchargement.
+function queueDownload(track, suivi) {
+  const fini = erreur => { if (suivi) suivi.onDone(erreur); };
+  if (downloads.has(track.id)) return fini(null);
+  if (servirDepuisCache(track)) return fini(null);   // deja joue : pas de telechargement
+  if (!downloadPossible(track)) return fini(new Error('source indisponible'));
 
-  downloads.set(track.id, { status: 'pending', file: null, error: null, startedAt: Date.now() });
+  downloads.set(track.id, { status: 'pending', file: null, error: null, startedAt: Date.now(), suivi });
   downloadQueue.push(track);
   pumpDownloads();
 }
@@ -1535,8 +1585,209 @@ function pumpDownloads() {
   }
 }
 
+// ---- Essais successifs ----
+const RETRY_DELAY_MS = 3000;          // avant le 2e essai du même fichier
+const LAST_RETRY_DELAY_MS = 30000;    // avant le dernier, si le serveur Soulseek tardait
+// Le propriétaire a répondu non : redemander le même fichier ne sert à rien
+const PEER_REFUSAL = /refused the download|transfer rejected|not shared/i;
+// Le serveur Soulseek n'a pas donné l'adresse de l'utilisateur. Souvent
+// passager : il répond de nouveau un peu plus tard.
+const SERVER_TOO_SLOW = /wait timed out after \d+ milliseconds/i;
+const SAME_DURATION_TOLERANCE = 3;    // secondes d'écart admises entre deux copies
+
+function plainText(text) {
+  return String(text == null ? '' : text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+// Mentions entre parenthèses qui ne changent pas l'enregistrement. Toutes
+// les autres (remix, live, edit, sped up...) restent dans le titre comparé.
+const HARMLESS_MENTION = new RegExp('^(?:(?:official|officiel|music|audio|video|clip|lyrics?'
+  + '|visuali[sz]er|explicit|album|version|original|hd|hq|4k|remaster(?:ed)?|\\d{4})\\s*)+$');
+const FEATURING = /\s*[([]?\s*\b(?:feat|ft|featuring)\b\.?\s+([^()[\]]*?)(?=\s+-\s|[()[\]]|$)[)\]]?/g;
+
+function exactTitle(title) {
+  return plainText(title)
+    .replace(FEATURING, ' ')
+    .replace(/[([]([^)\]]*)[)\]]/g, (_, mention) => (HARMLESS_MENTION.test(mention.trim()) ? ' ' : ` ${mention} `))
+    .replace(/\s-\s(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?\s*$/, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+// Tous les interprètes, invités compris : « Levitating » et « Levitating
+// (feat. DaBaby) » sont deux enregistrements différents.
+function performers(track) {
+  const invites = [...plainText(track.title).matchAll(FEATURING)].map(m => m[1]);
+  return [track.artist, ...invites].map(plainText).join(',')
+    .split(/[,;&/]|\b(?:feat|ft|featuring|vs|and|et|with|x)\b\.?/)
+    .map(nom => nom.replace(/[^\p{L}\p{N}]+/gu, ' ').trim())
+    .filter(Boolean)
+    .filter((nom, i, tous) => tous.indexOf(nom) === i)
+    .sort().join('|');
+}
+
+// Indices de version cherchés aussi dans l'album et le chemin du fichier
+function versionMarks(track) {
+  const texte = plainText([track.title, track.album, track.slskLink].join(' '));
+  const marques = texte.match(new RegExp('(?<![a-z])(?:remix|rmx|mashup|bootleg|live|unplugged|acoustic|acoustique'
+    + '|karaoke|instrumental|tribute|covers?|demo|sped up|slowed|nightcore|extended|radio edit)(?![a-z])', 'g')) || [];
+  return [...new Set(marques.map(m => m.replace(/^covers$/, 'cover')))].sort().join('|');
+}
+
+// Même enregistrement ? Titre complet, interprètes, version et durée doivent
+// tous concorder. Dans le doute (durée ou artiste inconnus) : non.
+function isSameRecording(a, b) {
+  const titre = exactTitle(a.title);
+  const artistes = performers(a);
+  return Boolean(titre && artistes)
+    && titre === exactTitle(b.title)
+    && artistes === performers(b)
+    && versionMarks(a) === versionMarks(b)
+    && a.duration > 0 && b.duration > 0
+    && Math.abs(a.duration - b.duration) <= SAME_DURATION_TOLERANCE;
+}
+
+// La même chanson chez un autre utilisateur, parmi les résultats déjà reçus
+function otherSoulseekSource(track) {
+  return [...remoteResults.values()]
+    .filter(r => r.source === 'soulseek' && !r.cached && r.slskLink
+      && r.username !== track.username && isSameRecording(track, r))
+    .sort((a, b) => (b.freeSlot - a.freeSlot) || (b.uploadSpeed - a.uploadSpeed))[0] || null;
+}
+
+// La même chanson sur YouTube Music. Uniquement le catalogue « Songs » : la
+// recherche YouTube classique donne la chaîne à la place de l'artiste.
+async function youtubeSource(track) {
+  if (!youtubeAvailable()) return null;
+  try {
+    const query = `${track.artist} ${track.title}`;
+    const trouve = (await searchYoutubeMusic(query)).find(r => isSameRecording(track, r)) || null;
+    if (!trouve) console.log(`YouTube Music : pas de correspondance exacte pour "${track.artist} - ${track.title}"`);
+    return trouve;
+  } catch (error) {
+    console.error('YouTube Music : recherche de secours impossible,', error.message);
+    return null;
+  }
+}
+
+// Téléchargement Soulseek. sockseek se termine sans erreur franche même
+// quand rien n'est arrivé : la cause est relevée dans sa sortie.
+function downloadSoulseek(link, dir) {
+  // sockseek décode le lien : sans cela, un « + » deviendrait une espace
+  const lien = 'slsk://' + String(link).replace(/^slsk:\/\//i, '').split('/').map(encodeURIComponent).join('/');
+  const args = [lien, '-p', dir].concat(remoteArgs());
+  // sockseek 4 garde un simple fichier en attente tant que son propriétaire
+  // est injoignable. En mode morceau il échoue tout de suite ; les nouveaux
+  // essais sont faits par fetchAudio.
+  if (sockseekMajor() >= 4) args.push('--song', '--unknown-error-retries', '0');
+
+  return new Promise((resolve, reject) => {
+    const enfant = execFile(
+      CONFIG.soulseek.sockseekPath,
+      args,
+      { timeout: CONFIG.soulseek.downloadTimeoutMs, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (findAudioFile(dir)) return resolve();
+        if (error && error.killed) {
+          return reject(new Error(`délai de ${CONFIG.soulseek.downloadTimeoutMs / 1000} s dépassé`));
+        }
+        const cause = `${stdout}\n${stderr}`.split('\n').map(ligne => ligne.trim())
+          .filter(ligne => /error|timed out|offline|rejected|refused|not configured/i.test(ligne)).pop();
+        reject(new Error(cause || (error && error.message) || 'aucun fichier audio téléchargé'));
+      }
+    );
+    // S'il ignore la demande d'arrêt à la fin du délai, on ne l'attend pas
+    const garde = setTimeout(() => enfant.kill('SIGKILL'), CONFIG.soulseek.downloadTimeoutMs + 5000);
+    enfant.once('exit', () => clearTimeout(garde));
+  });
+}
+
+// Récupère le fichier : même source, 2e essai, autre utilisateur Soulseek
+// (une fois), YouTube Music, puis un dernier essai si le serveur tardait. Si une autre source a servi, la piste en
+// prend les références et garde son identifiant. Lève la dernière erreur.
+async function fetchAudio(track, dir, encoreVoulu, onStep) {
+  let derniereErreur = null;
+  let numero = 0;
+
+  // Un sous-dossier par essai : un transfert abandonné peut encore écrire
+  const essayer = async (source, etape) => {
+    if (!encoreVoulu()) return null;
+    onStep(etape);
+    const cible = path.join(dir, String(++numero));
+    fs.mkdirSync(cible, { recursive: true });
+    try {
+      if (source.source === 'youtube') await downloadYoutube(source, cible);
+      else await downloadSoulseek(source.slskLink, cible);
+      const file = findAudioFile(cible);
+      if (!file) throw new Error('aucun fichier audio téléchargé');
+      return file;
+    } catch (error) {
+      derniereErreur = error;
+      console.error(`${sourceName(source)} : essai ${numero} raté pour "${track.title}" (${explainSockseekError(error.message)})`);
+      return null;
+    }
+  };
+
+  const attendre = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const debut = Date.now();
+  let file = await essayer(track, 'downloading');
+  const premiereErreur = derniereErreur ? derniereErreur.message : '';
+
+  // Pair trop lent (tout le délai consommé) : insister ferait attendre pour rien
+  const delai = track.source === 'youtube' ? CONFIG.youtube.downloadTimeoutMs : CONFIG.soulseek.downloadTimeoutMs;
+  if (!file && Date.now() - debut < delai * 0.9 && !PEER_REFUSAL.test(premiereErreur) && encoreVoulu()) {
+    onStep('retry');
+    await attendre(RETRY_DELAY_MS);
+    file = await essayer(track, 'retry');
+  }
+
+  if (!file && track.source === 'soulseek' && encoreVoulu()) {
+    const original = { ...track };   // la comparaison se fait toujours avec le choix de l'invité
+
+    const autre = otherSoulseekSource(original);
+    if (autre) {
+      file = await essayer(autre, 'otherUser');
+      if (file) Object.assign(track, { slskLink: autre.slskLink, username: autre.username });
+    }
+
+    if (!file && encoreVoulu()) {
+      onStep('youtube');
+      const video = await youtubeSource(original);
+      if (video) {
+        file = await essayer(video, 'youtube');
+        if (file) {
+          Object.assign(track, {
+            source: 'youtube', youtubeId: video.youtubeId, coverUrl: video.coverUrl,
+            coverArt: track.coverArt || video.coverArt, album: track.album || video.album,
+            duration: video.duration, slskLink: null, username: null
+          });
+        }
+      }
+    }
+  }
+
+  // Rien n'a marché, mais l'utilisateur choisi n'a jamais été contacté
+  if (!file && SERVER_TOO_SLOW.test(premiereErreur) && encoreVoulu()) {
+    onStep('lastTry');
+    await attendre(LAST_RETRY_DELAY_MS);
+    file = await essayer(track, 'lastTry');
+  }
+
+  if (!file) throw derniereErreur || new Error('téléchargement abandonné');
+  return file;
+}
+
 async function runDownload(track) {
   const entry = downloads.get(track.id);
+  const suivi = entry && entry.suivi;
+  await processDownload(track, entry);
+  if (!suivi) return;
+  if (entry.status === 'ready') suivi.onDone(null);
+  else suivi.onDone(new Error(entry.error || 'téléchargement abandonné'));
+}
+
+async function processDownload(track, entry) {
   if (!entry || entry.status === 'deleted') return;
 
   entry.status = 'downloading';
@@ -1545,20 +1796,11 @@ async function runDownload(track) {
   try {
     fs.mkdirSync(dir, { recursive: true });
 
-    if (track.source === 'youtube') {
-      await downloadYoutube(track, dir);
-    } else {
-      await runSockseek(
-        [track.slskLink, '-p', dir].concat(remoteArgs()),
-        CONFIG.soulseek.downloadTimeoutMs
-      );
-    }
-
-    // Un autre thread a pu supprimer la piste entre-temps
-    if (downloads.get(track.id) !== entry || entry.status === 'deleted') return;
-
-    const file = findAudioFile(dir);
-    if (!file) throw new Error('aucun fichier audio téléchargé');
+    // La piste a pu être retirée entre-temps
+    const encoreVoulu = () => downloads.get(track.id) === entry && entry.status !== 'deleted';
+    const onStep = etape => { if (entry.suivi) entry.suivi.onStep(etape); };
+    const file = await fetchAudio(track, dir, encoreVoulu, onStep);
+    if (!encoreVoulu()) return;
 
     entry.file = file;
     entry.status = 'ready';
@@ -1569,10 +1811,10 @@ async function runDownload(track) {
     if (track.source === 'youtube' && !entry.cover) await saveYoutubeCover(track, entry, dir);
     if (!entry.cover) fallbackCoverForDownload(track, entry);
   } catch (error) {
+    if (downloads.get(track.id) !== entry || entry.status === 'deleted') return;
     entry.status = 'failed';
     entry.error = error.message;
-    const detail = track.source === 'youtube' ? error.message : explainSockseekError(error.message);
-    console.error(`${sourceName(track)} : échec du téléchargement de "${track.title}" — ${detail}`);
+    console.error(`${sourceName(track)} : "${track.title}" abandonnée, toutes les sources ont échoué (${error.message})`);
     removeDownloadDir(track.id);
     handleFailedDownload(track, error.message);
   }
@@ -1694,9 +1936,10 @@ function removePlaylistIndex(index) {
 // qui révèle le pseudo d'un pair) : l'invité reçoit une raison courte.
 function guestFailureReason(message) {
   const text = String(message || '');
-  if (/aucun fichier audio/i.test(text)) return 'fichier reçu inutilisable';
-  if (/timed?\s?out|ETIMEDOUT|killed/i.test(text)) return 'la source ne répond plus';
-  if (/refused|ECONNREFUSED|could not connect|not configured|login/i.test(text)) {
+  if (/aucun fichier audio/i.test(text)) return "la source n'a pas envoyé le fichier";
+  if (/timed?\s?out|ETIMEDOUT|killed|délai|offline/i.test(text)) return 'la source ne répond pas';
+  if (PEER_REFUSAL.test(text)) return 'le fichier a été refusé par son propriétaire';
+  if (/connection refused|ECONNREFUSED|could not connect|not configured|login/i.test(text)) {
     return 'source momentanément indisponible';
   }
   return 'téléchargement impossible';
@@ -3004,9 +3247,9 @@ function searchResultView(track) {
   return vue;
 }
 
-// Ajoute réellement le morceau à la file. `user` vaut null pour l'admin, qui
-// n'est soumis à aucun quota. L'erreur levée porte son propre statut HTTP.
-function addToPlaylist(song, user) {
+// Piste prête à entrer dans la file. `user` vaut null pour l'admin.
+// L'erreur levée porte son propre statut HTTP.
+function buildPlaylistEntry(song, user) {
   const playlistEntry = {
     ...song,
     lyrics: null,           // renseigné en arrière-plan, voir plus bas
@@ -3033,6 +3276,15 @@ function addToPlaylist(song, user) {
     if (known.cacheKey) playlistEntry.cacheKey = known.cacheKey;
   }
 
+  // Les paroles ne doivent pas retarder la réponse : LRCLIB peut enchaîner
+  // plusieurs requêtes, on le fait en arrière-plan.
+  fetchLyricsFor(playlistEntry);
+  return playlistEntry;
+}
+
+function insertPlaylistEntry(playlistEntry, user) {
+  playlistEntry.addedAt = Date.now();
+
   // Invité : ordre par tours. Admin : à la fin, comme avant.
   if (user && state.playlist.length) {
     playlistEntry.priority = isPrioritySong(user);
@@ -3048,18 +3300,99 @@ function addToPlaylist(song, user) {
     fallbackCoverForStream(playlistEntry);
   }
 
-  // Les paroles ne doivent pas retarder la réponse : LRCLIB peut enchaîner
-  // plusieurs requêtes, on le fait en arrière-plan.
-  fetchLyricsFor(playlistEntry);
-
-  // Téléchargement anticipé : le morceau doit être prêt à son tour
-  if (isDownloadSource(playlistEntry.source)) queueDownload(playlistEntry);
-
   // Une chanson vient d'arriver : la musique d'attente doit s'effacer,
   // tout de suite s'il s'agit d'une webradio.
   majAttente();
+}
 
-  return playlistEntry;
+// Ajout par l'admin : immédiat, le téléchargement suit en arrière-plan
+function addToPlaylist(song) {
+  const entry = buildPlaylistEntry(song, null);
+  insertPlaylistEntry(entry, null);
+  if (isDownloadSource(entry.source)) queueDownload(entry);
+  return entry;
+}
+
+// ---- Ajout par un invité ----
+// Une chanson à télécharger n'entre dans la playlist qu'une fois le fichier
+// là et lisible. L'ajout en cours est gardé sur l'invité (user.addJob) : sa
+// page le suit, et le retrouve après un rechargement.
+//   state : 'pending' | 'done' | 'failed'
+//   step  : 'queued' | 'downloading' | 'retry' | 'otherUser' | 'youtube' | 'lastTry'
+
+function addJobView(user) {
+  const job = user.addJob;
+  if (!job) return null;
+  const { id, state: etat, step, title, error, duplicate, isTooLong } = job;
+  return { id, state: etat, step, title, error, duplicate, tooLong: isTooLong };
+}
+
+// Même chanson en cours d'ajout par quelqu'un : renvoie l'invité, ou null
+function findPendingAdd(song) {
+  const cle = trackKey(song);
+  for (const user of state.users.values()) {
+    const job = user.addJob;
+    if (job && job.state === 'pending'
+        && (job.songId === song.id || (cle !== '|' && job.key === cle))) return user;
+  }
+  return null;
+}
+
+// 409 si la chanson est déjà dans la playlist ou en cours d'ajout, sinon null
+function duplicateError(song) {
+  const doublon = findPlaylistDuplicate(song);
+  if (doublon) {
+    const qui = doublon.addedBy ? ` par ${doublon.addedBy}` : '';
+    return doublon.played
+      ? `« ${doublon.title} » est déjà passée ce soir`
+      : `« ${doublon.title} » est déjà dans la playlist, ajoutée${qui}`;
+  }
+  const enCours = findPendingAdd(song);
+  return enCours ? `« ${song.title} » est déjà en cours d'ajout par ${enCours.name}` : null;
+}
+
+// La chanson est prête : elle entre dans la file et compte pour l'invité
+function commitGuestEntry(entry, user) {
+  insertPlaylistEntry(entry, user);
+  if (CONFIG.display.addToast) {
+    pushFeed({ type: 'add', name: user.name, title: entry.title, artist: entry.artist });
+  }
+  user.totalAdded = (user.totalAdded || 0) + 1;
+  user.lastAddTime = entry.addedAt;
+}
+
+function startGuestAdd(entry, user) {
+  const job = {
+    id: crypto.randomBytes(6).toString('hex'),
+    state: 'pending', step: 'queued', title: entry.title,
+    songId: entry.id, key: trackKey(entry)
+  };
+  user.addJob = job;
+
+  const refuser = (error, details) => {
+    discardDownload(entry.id, true);
+    Object.assign(job, { state: 'failed', error }, details);
+  };
+
+  queueDownload(entry, {
+    onStep: (step) => { job.step = step; },
+    onDone: (error) => {
+      if (error) {
+        console.log(`Playlist : "${job.title}" non ajoutée pour ${user.name} (téléchargement échoué)`);
+        return refuser(`« ${job.title} » n'a pas pu être téléchargée (${guestFailureReason(error.message)}). `
+          + "Elle n'a pas été ajoutée et votre quota n'a pas changé.");
+      }
+      if (!state.users.has(user.id)) return refuser('Accès retiré');   // retiré par l'admin entre-temps
+
+      // Titre, artiste et durée viennent maintenant du fichier : on revérifie
+      if (tooLong(entry.duration)) return refuser(tooLongReason(entry.title, entry.duration), { isTooLong: true });
+      const doublon = findPlaylistDuplicate(entry);
+      if (doublon) return refuser(`« ${doublon.title} » est déjà dans la playlist`, { duplicate: true });
+
+      commitGuestEntry(entry, user);
+      Object.assign(job, { state: 'done', title: entry.title });
+    }
+  });
 }
 
 // Search songs (réservé aux utilisateurs listés)
@@ -3117,17 +3450,14 @@ app.post('/api/playlist/add', async (req, res) => {
     return res.status(403).json({ error: 'Utilisateur non autorisé' });
   }
 
-  // Doublon : on refuse avant de toucher au quota de l'invité
-  const doublon = findPlaylistDuplicate(song);
-  if (doublon) {
-    const qui = doublon.addedBy ? ` par ${doublon.addedBy}` : '';
-    return res.status(409).json({
-      duplicate: true,
-      error: doublon.played
-        ? `« ${doublon.title} » est déjà passée ce soir`
-        : `« ${doublon.title} » est déjà dans la playlist, ajoutée${qui}`
-    });
+  // Un ajout à la fois : le précédent doit d'abord aboutir ou échouer
+  if (user.addJob && user.addJob.state === 'pending') {
+    return res.status(423).json({ error: 'Un ajout est déjà en cours', job: addJobView(user) });
   }
+
+  // Doublon : on refuse avant de toucher au quota de l'invité
+  const doublon = duplicateError(song);
+  if (doublon) return res.status(409).json({ duplicate: true, error: doublon });
 
   // Durée max : la copie gardée côté serveur fait foi quand elle existe
   const known = isDownloadSource(song.source) ? remoteResults.get(song.id) : null;
@@ -3142,13 +3472,20 @@ app.post('/api/playlist/add', async (req, res) => {
   }
 
   try {
-    const entry = addToPlaylist(song, user);
-    if (CONFIG.display.addToast) {
-      pushFeed({ type: 'add', name: user.name, title: entry.title, artist: entry.artist });
-    }
+    const entry = buildPlaylistEntry(song, user);
 
-    user.totalAdded = (user.totalAdded || 0) + 1;
-    user.lastAddTime = entry.addedAt;
+    // À télécharger : la page suit l'ajout jusqu'à son issue. Un morceau en
+    // cache est prêt tout de suite.
+    if (isDownloadSource(entry.source)) {
+      startGuestAdd(entry, user);
+      const job = addJobView(user);
+      if (job.state === 'failed') {
+        return res.status(job.duplicate ? 409 : 400).json(job);
+      }
+      if (job.state === 'pending') return res.status(202).json({ pending: true, job });
+    } else {
+      commitGuestEntry(entry, user);
+    }
 
     res.json({
       success: true,
@@ -3158,6 +3495,13 @@ app.post('/api/playlist/add', async (req, res) => {
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });
   }
+});
+
+// Suivi de l'ajout en cours (ou du dernier) d'un invité
+app.get('/api/playlist/add/:userId', (req, res) => {
+  const user = findUserById(req.params.userId);
+  if (!user) return res.status(403).json({ error: 'Utilisateur non autorisé' });
+  res.json({ job: addJobView(user) });
 });
 
 // Retrait par l'invite d'une de ses propres chansons : erreur de selection,
@@ -3785,19 +4129,11 @@ app.post('/api/admin/playlist/add', (req, res) => {
     return res.status(400).json({ error: 'Song requis' });
   }
 
-  const doublon = findPlaylistDuplicate(song);
-  if (doublon) {
-    const qui = doublon.addedBy ? ` par ${doublon.addedBy}` : '';
-    return res.status(409).json({
-      duplicate: true,
-      error: doublon.played
-        ? `« ${doublon.title} » est déjà passée ce soir`
-        : `« ${doublon.title} » est déjà dans la playlist, ajoutée${qui}`
-    });
-  }
+  const doublon = duplicateError(song);
+  if (doublon) return res.status(409).json({ duplicate: true, error: doublon });
 
   try {
-    const entry = addToPlaylist(song, null);
+    const entry = addToPlaylist(song);
     res.json({
       success: true,
       playlistLength: state.playlist.length,

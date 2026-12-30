@@ -1,6 +1,8 @@
 # ============= JUKEBOX - DOCKER IMAGE =============
-# Version 2.1.0 - last updated: 29 October 2026
+# Version 2.2.0 - last updated: 29 December 2026
 # Changelog:
+#   2.2.0 - sockseek 4.1.0, installed in /opt/sockseek (the program now comes
+#           with libraries that must stay next to it). arm64 is now supported.
 #   2.1.0 - yt-dlp built in for the optional YouTube Music source
 #           (YOUTUBE_ENABLED=true). Base image moved to Node.js 22: yt-dlp
 #           needs Node.js 20+ as JavaScript runtime for YouTube.
@@ -11,13 +13,14 @@
 #   1.0.0 - Node.js server only, Navidrome as the single built-in source.
 #
 # Build: docker build -t tontonjo/jukebox:latest .
-# Multi-arch: docker buildx build --platform linux/amd64,linux/arm/v7 -t tontonjo/jukebox:latest --push .
+# Multi-arch: docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 -t tontonjo/jukebox:latest --push .
 # Run:   docker run -d -p 3000:3000 --env-file .env tontonjo/jukebox:latest
 
 FROM node:22-bookworm-slim
 
 # sockseek release to bundle (https://github.com/fiso64/sockseek/releases)
-ARG SOCKSEEK_VERSION=3.0.6
+# 4.x needs jukebox-server.js 1.18.0 or later.
+ARG SOCKSEEK_VERSION=4.1.0
 # yt-dlp release to bundle (https://github.com/yt-dlp/yt-dlp/releases).
 # YouTube changes often: rebuild the image to get a recent yt-dlp.
 ARG YTDLP_VERSION=latest
@@ -29,17 +32,20 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl tzdata libicu72 \
     && rm -rf /var/lib/apt/lists/*
 
-# sockseek only publishes linux-x64 and linux-arm (32-bit) builds. On other
-# architectures the image still builds, with Navidrome as the only source.
+# On architectures without a sockseek build, the image still builds, without
+# the Soulseek source.
 RUN case "$TARGETARCH" in \
         amd64) SK_ARCH=linux-x64 ;; \
+        arm64) SK_ARCH=linux-arm64 ;; \
         arm)   SK_ARCH=linux-arm ;; \
         *)     SK_ARCH="" ;; \
     esac \
     && if [ -n "$SK_ARCH" ]; then \
+        mkdir -p /opt/sockseek && \
         curl -fsSL "https://github.com/fiso64/sockseek/releases/download/v${SOCKSEEK_VERSION}/sockseek_${SOCKSEEK_VERSION}_${SK_ARCH}.tar.gz" \
-          | tar -xz -C /usr/local/bin sockseek \
-        && chmod +x /usr/local/bin/sockseek \
+          | tar -xz -C /opt/sockseek \
+        && chmod +x /opt/sockseek/sockseek \
+        && ln -s /opt/sockseek/sockseek /usr/local/bin/sockseek \
         && sockseek --version; \
     else \
         echo "sockseek: no build for $TARGETARCH, Soulseek fallback not included"; \

@@ -1,5 +1,15 @@
 <!DOCTYPE html>
-<!-- Jukebox : page invite. Version 1.9.0 (2026-12-29)
+<!-- Jukebox : page invite. Version 1.11.1 (2026-12-29)
+     1.11.1 : Texte de la nouvelle etape « dernier essai ».
+     1.11.0 (2026-12-29)
+     1.11.0 : L'attente s'affiche sur la chanson elle-meme (bouton « Patienter »
+             puis « Erreur » avec la raison) au lieu d'un panneau. La page ne
+             se rafraichit plus pendant l'ajout, ni apres une erreur.
+     1.10.0 (2026-12-29)
+     1.10.0 : Ajout d'une chanson : la page est bloquee jusqu'a la reussite du
+             telechargement ou une erreur, avec l'etape en cours. L'attente
+             reprend si la page est rechargee.
+     1.9.0 (2026-12-29)
      1.9.0 : Mode « open party » : connexion avec un simple pseudo quand
              l'organisateur l'active. « J'ai un code » reste disponible.
      1.8.1 : Recherche sur mobile : le titre s'affiche en entier, sur
@@ -421,6 +431,34 @@
       text-align: center;
       padding: 20px;
       color: #aaa;
+    }
+
+    /* Ajout en cours : la page est figee (inert), seule la chanson
+       concernee reste nette */
+    .result-item, .card { transition: opacity 0.2s; }
+    .add-locked .card:not(#searchCard):not(#userInfoCard),
+    .add-locked .search-form,
+    .add-locked .result-item:not(.adding) { opacity: 0.4; }
+
+    .result-status {
+      margin-top: 6px;
+      font-size: 12px;
+      line-height: 1.4;
+      color: #9fb4ff;
+      overflow-wrap: anywhere;
+    }
+
+    .result-status:empty { display: none; }
+    .result-item.add-error .result-status { color: #ff8a9b; }
+
+    button.add-btn.failed {
+      background: rgba(255, 77, 109, 0.18);
+      border: 1px solid rgba(255, 77, 109, 0.55);
+      color: #ff8a9b;
+      opacity: 1;
+      cursor: default;
+      box-shadow: none;
+      transform: none;
     }
 
     .spinner {
@@ -1115,6 +1153,7 @@
 
     function showUserInfo(data) {
       renderNotices(data.notices);
+      if (data.addJob && !addLocked) followAdd(data.addJob, null);   // page rechargee pendant un ajout
       const nextEl = document.getElementById('nextAddValue');
 
       document.getElementById('userName').textContent = data.name || '';
@@ -1180,7 +1219,7 @@
     }
 
     async function refreshUserInfo() {
-      if (!currentUserId) return null;
+      if (!currentUserId || addLocked) return null;   // page figee pendant un ajout
       const response = await fetch(`${API_BASE}/guest/info/${currentUserId}`);
       if (!response.ok) {
         startOver();
@@ -1353,6 +1392,7 @@
               <div class="result-info">
                 <div class="result-title">${escapeHtml(song.title)}</div>
                 <div class="result-meta">${meta}</div>
+                <div class="result-status" aria-live="polite"></div>
               </div>
               <div class="result-actions">
                 ${song.tooLong
@@ -1395,6 +1435,7 @@
         // Ajout deja fait, doublon ou envoi en cours : on n'y touche pas
         if (btn.classList.contains('added')
             || btn.classList.contains('duplicate')
+            || btn.classList.contains('failed')
             || btn.classList.contains('busy')) return;
 
         btn.disabled = !canAddNow;
@@ -1412,12 +1453,17 @@
         btn.disabled = true;
         btn.classList.add('busy');
         btn.classList.remove('added', 'duplicate', 'waiting');
-        btn.textContent = 'Ajout…';
+        btn.textContent = '⏳ Patienter';
       } else if (state === 'added') {
         btn.disabled = true;
         btn.classList.remove('duplicate', 'busy', 'waiting');
         btn.classList.add('added');
         btn.textContent = '✓ Ajouté';
+      } else if (state === 'failed') {
+        btn.disabled = true;
+        btn.classList.remove('added', 'duplicate', 'busy', 'waiting');
+        btn.classList.add('failed');
+        btn.textContent = '⚠ Erreur';
       } else if (state === 'duplicate') {
         btn.disabled = true;
         btn.classList.remove('added', 'busy', 'waiting');
@@ -1432,12 +1478,113 @@
       }
     }
 
+    // ============= AJOUT D'UNE CHANSON =============
+    // La main n'est rendue a l'invite qu'une fois la chanson dans la
+    // playlist, ou apres une erreur affichee sur cette chanson. Entre les
+    // deux, rien ne se rafraichit (voir addLocked).
+    const ADD_POLL_MS = 1000;
+    const ADD_STEPS = {
+      queued: "En attente d'un téléchargement libre…",
+      downloading: 'Téléchargement en cours…',
+      retry: 'La source ne répond pas, nouvel essai…',
+      otherUser: 'Essai auprès d\'une autre source…',
+      youtube: 'Recherche de la même version sur YouTube Music…',
+      lastTry: 'Soulseek est lent à répondre, dernier essai dans 30 secondes…'
+    };
+    let addLocked = false;
+
+    function setLocked(locked) {
+      addLocked = locked;
+      document.body.classList.toggle('add-locked', locked);
+      // inert : ni clic ni clavier
+      document.querySelector('.container').inert = locked;
+      document.getElementById('reactionBar').inert = locked;
+    }
+
+    // Texte sous la chanson ; dans le bandeau si sa ligne n'existe plus
+    // (page rechargee pendant l'ajout)
+    function showAddStatus(btn, text, kind) {
+      const row = btn && btn.closest('.result-item');
+      if (!row) {
+        showUserMessage(escapeHtml(text), kind === 'error' ? 'error' : '');
+        return;
+      }
+      row.classList.toggle('adding', kind !== 'error');
+      row.classList.toggle('add-error', kind === 'error');
+      row.querySelector('.result-status').textContent = text;
+    }
+
+    function clearAddStatus(btn) {
+      const row = btn && btn.closest('.result-item');
+      if (!row) return;
+      row.classList.remove('adding', 'add-error');
+      row.querySelector('.result-status').textContent = '';
+    }
+
+    function addSucceeded(title, btn) {
+      setLocked(false);
+      clearAddStatus(btn);
+      setAddButtonState(btn, 'added');
+      refreshUserInfo();
+      loadAddedSongs();
+      showUserMessage(`✓ « ${escapeHtml(title)} » a été ajoutée à la playlist`, 'success', 4000);
+      // Page nette au bout de 5 s : champ de recherche vide, resultats effaces
+      scheduleSearchReset(5000);
+    }
+
+    // Erreur finale : seule la ligne de cette chanson change, la liste et la
+    // recherche restent telles quelles
+    function addFailed(result, btn) {
+      setLocked(false);
+      setAddButtonState(btn, result.duplicate || result.tooLong ? 'duplicate' : 'failed');
+      if (btn && result.tooLong) btn.textContent = '⏱ Trop longue';
+      showAddStatus(btn, result.error || 'Ajout impossible', 'error');
+      if (!btn) loadAddedSongs();   // page rechargee : la liste n'est pas encore la
+    }
+
+    // Suit l'ajout cote serveur jusqu'a son issue. btn : null apres un
+    // rechargement de la page.
+    async function followAdd(job, btn) {
+      const showStep = step => showAddStatus(btn,
+        (btn ? '' : `Ajout de « ${job.title} » : `) + (ADD_STEPS[step] || ''));
+      setLocked(true);
+      showStep(job.step);
+
+      while (currentUserId) {
+        await new Promise(resolve => setTimeout(resolve, ADD_POLL_MS));
+        let current;
+        try {
+          const response = await fetch(`${API_BASE}/playlist/add/${currentUserId}`);
+          if (response.status === 403) {
+            startOver();
+            showLoginError("Votre accès a été retiré par l'organisateur");
+            return;
+          }
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          current = (await response.json()).job;
+        } catch (error) {
+          showAddStatus(btn, 'Connexion au serveur perdue, nouvel essai…');
+          continue;
+        }
+
+        if (!current || current.id !== job.id) return addFailed({ error: 'Ajout interrompu, réessayez.' }, btn);
+        if (current.state === 'done') return addSucceeded(current.title, btn);
+        if (current.state === 'failed') return addFailed(current, btn);
+        showStep(current.step);
+      }
+    }
+
     async function addSong(index, btn) {
       const song = window.searchResults ? window.searchResults[index] : null;
       if (!song || !currentUserId) return;
-      if (btn && btn.disabled) return;   // deja ajoute ou envoi en cours
+      if (addLocked || (btn && btn.disabled)) return;   // deja ajoute ou envoi en cours
 
       setAddButtonState(btn, 'pending');
+      showAddStatus(btn, '');
+      setLocked(true);
+      // Un ajout precedent a pu programmer l'effacement des resultats
+      clearTimeout(searchResetTimer);
+      searchResetTimer = null;
 
       try {
         const response = await fetch(`${API_BASE}/playlist/add`, {
@@ -1452,56 +1599,39 @@
           return;
         }
 
-        if (response.ok) {
-          setAddButtonState(btn, 'added');
-          refreshUserInfo();
-          loadAddedSongs();
+        const data = await response.json().catch(() => ({}));
 
-          showUserMessage(
-            `✓ « ${escapeHtml(song.title)} » a été ajoutée à la playlist`,
-            'success', 4000);
-
-          // Page nette au bout de 5 s : champ de recherche vide, resultats effaces
-          scheduleSearchReset(5000);
-        } else if (response.status === 409) {
-          // Doublon : le quota n'a pas bougé, on l'indique sans alerte
-          const error = await response.json().catch(() => ({}));
-          setAddButtonState(btn, 'duplicate');
-          showUserMessage(
-            '⚠ ' + escapeHtml(error.error || 'Chanson déjà dans la playlist'),
-            'error', 5000);
+        if (response.status === 202) {
+          await followAdd(data.job, btn);
+        } else if (response.ok) {
+          addSucceeded(song.title, btn);
+        } else if (response.status === 423) {
+          // Ajout lance depuis un autre onglet : on suit celui-la
+          setAddButtonState(btn, 'idle');
+          clearAddStatus(btn);
+          await followAdd(data.job, null);
         } else if (response.status === 429) {
           // Delai pas tout a fait echu (horloges legerement decalees) :
           // on remet le bouton en attente, il se rallumera tout seul.
-          await response.json().catch(() => ({}));
+          setLocked(false);
+          clearAddStatus(btn);
           canAddNow = false;
           addLimit = 'cooldown';
           setAddButtonState(btn, 'idle');
-          showUserMessage('⏳ Pas encore — réessayez dans un instant', 'error', 4000);
+          showUserMessage('⏳ Pas encore, réessayez dans un instant', 'error', 4000);
           refreshUserInfo();
         } else {
-          const error = await response.json().catch(() => ({}));
-          if (error.tooLong) {
-            // Trop longue : refus sans alerte, le quota n'a pas bougé
-            setAddButtonState(btn, 'duplicate');
-            btn.textContent = '⏱ Trop longue';
-            showUserMessage('⚠ ' + escapeHtml(error.error), 'error', 6000);
-            return;
-          }
-          setAddButtonState(btn, 'idle');
-          alert('Erreur: ' + (error.error || 'ajout impossible'));
-          refreshUserInfo();
+          addFailed(data, btn);
         }
       } catch (error) {
-        setAddButtonState(btn, 'idle');
         console.error('Add song error:', error);
-        alert("Erreur lors de l'ajout de la chanson");
+        addFailed({ error: "Le serveur n'a pas répondu." }, btn);
       }
     }
 
     // ============= MES CHANSONS =============
     async function loadAddedSongs() {
-      if (!currentUserId) return;
+      if (!currentUserId || addLocked) return;
       try {
         const response = await fetch(`${API_BASE}/playlist`);
         const data = await response.json();
@@ -1578,6 +1708,7 @@
     });
 
     function startOver() {
+      setLocked(false);
       stopCooldown();
       setBlockedPoll(false);
       hideUserMessage();

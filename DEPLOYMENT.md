@@ -1,6 +1,6 @@
 # 🎵 Jukebox — déploiement et dépannage
 
-> **Jukebox 1.16.0** · doc rév. 6 · 29 décembre 2026
+> **Jukebox 1.18.1** · doc rév. 9 · 29 décembre 2026
 > Prérequis : Node.js ≥ 18, Nginx, en option Navidrome et `sockseek` (à installer
 > séparément). Démarrage express : [QUICK_START.md](QUICK_START.md) · HTTPS :
 > [SSL.md](SSL.md) · toutes les variables : [`.env.example`](.env.example)
@@ -163,8 +163,13 @@ et vérifier que `User=` dans `jukebox.service` correspond.
 - Le démon est lancé par le jukebox s'il n'écoute pas déjà sur `SOCKSEEK_REMOTE`,
   et arrêté avec lui ; ses journaux sont préfixés « sockseek : ». Pour le gérer
   soi-même : `SOCKSEEK_AUTOSTART=false` puis
-  `sockseek daemon --server-ip 127.0.0.1 --server-port 5030`. Sans démon du tout,
+  `sockseek daemon --server-ip 127.0.0.1 --server-port 5030 --no-auth` (`--no-auth` :
+  sockseek 4 seulement, à garder sur une adresse locale). Sans démon du tout,
   `SOCKSEEK_REMOTE=` (vide) : chaque recherche se reconnecte, c'est plus lent.
+- sockseek 4 hors Docker : garder tous les fichiers de l'archive ensemble, et ajouter
+  `pref-format = mp3` et `pref-min-bitrate = 200` à `sockseek.conf` pour préférer le
+  MP3 comme la version 3. Une option supprimée dans ce fichier empêche le démarrage :
+  voir [Coming from 3.x](https://fiso64.github.io/sockseek/using-sockseek/coming-from-v3).
 - Plus aucun résultat d'un coup : Soulseek bannit 30 min au-delà d'environ
   34 recherches / 220 s. Le serveur plafonne à `SOULSEEK_RATE_LIMIT` (30) et
   journalise « limite de recherches atteinte ».
@@ -182,9 +187,15 @@ sont trop stricts (`pref-format`, `min-bitrate` dans `sockseek.conf`).
 
 ### Un morceau bloqué sur « Téléchargement en cours »
 
-Pair lent ou hors ligne : au-delà de `SOULSEEK_DOWNLOAD_TIMEOUT` (180 s) la piste
-passe en échec, est **retirée de la playlist** et le crédit est rendu à l'invité
-(message conservé 30 min). Une piste déjà jouée n'est ni retirée ni remboursée.
+Pair lent ou hors ligne : au-delà de `SOULSEEK_DOWNLOAD_TIMEOUT` (180 s) l'essai
+échoue. Le jukebox tente alors un deuxième essai, un autre utilisateur Soulseek,
+puis YouTube Music si activé, avec la même version de la chanson uniquement.
+Invité : la chanson n'entre dans la playlist qu'une fois téléchargée. Admin :
+l'ajout est immédiat, la piste est **retirée** si toutes les sources échouent.
+`The wait timed out after 5000 milliseconds` : le serveur Soulseek n'a pas donné
+l'adresse de l'utilisateur ; ce délai est fixé dans sockseek. Souvent passager,
+surtout après une recherche large. Ouvrir le port TCP 49998 (conteneur et box)
+aide les autres utilisateurs à joindre le jukebox directement.
 L'état de chaque piste est visible dans /admin, sous le titre.
 
 ### La lecture s'arrête en plein morceau

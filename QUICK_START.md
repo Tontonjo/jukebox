@@ -1,6 +1,6 @@
 # 🚀 Jukebox — démarrage rapide
 
-> **Jukebox 1.16.0** · doc rév. 5 · 29 décembre 2026
+> **Jukebox 1.17.0** · doc rév. 6 · 29 décembre 2026
 > Node.js ≥ 18 requis. Vue d'ensemble : [README.md](README.md) · production :
 > [DEPLOYMENT.md](DEPLOYMENT.md)
 
@@ -57,8 +57,9 @@ identifie la personne : sans code valide, ni recherche ni ajout.
   comparaison ignore casse, accents et parenthèses — « Bohemian Rhapsody
   (Remastered 2011) » = « Bohemian Rhapsody ». Pour rejouer un titre, l'admin le
   retire d'abord.
-- **Téléchargement échoué** : la chanson est retirée de la playlist et le crédit
-  rendu à l'invité, qui en est prévenu.
+- **Ajout** : la page attend la fin du téléchargement. Si toutes les sources
+  échouent, la chanson n'entre pas dans la playlist, le quota ne change pas et
+  l'invité voit la raison.
 
 
 ## Réglages courants

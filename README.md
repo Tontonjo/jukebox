@@ -1,6 +1,6 @@
 # 🎵 Jukebox
 
-> **Jukebox 1.16.0** · doc rév. 19 · 29 décembre 2026
+> **Jukebox 1.18.1** · doc rév. 23 · 29 décembre 2026
 
 Jukebox web pour les soirées : un **écran de lecture** branché aux enceintes, un
 **panneau admin** qui commande tout, une **page invité** où les personnes
@@ -41,8 +41,8 @@ de chansons en attente (une place se libère dès qu'une chanson passe), file
 chansons ajoutées ; la première chanson d'un invité passe en tête de son tour,
 un nouvel invité passe donc vite), rattrapage (un invité peut dépasser le max jusqu'au nombre
 de chansons en attente de l'invité le plus servi, plafond 2 × max), pas de délai d'ajout pour un invité qui n'a plus
-rien en attente, ajout libre quand la file est presque vide, refus des doublons (casse, accents et parenthèses ignorés), crédit
-remboursé si un téléchargement échoue. Quotas et fondu modifiables sans
+rien en attente, ajout libre quand la file est presque vide, refus des doublons (casse, accents et parenthèses ignorés), chanson
+ajoutée à la playlist seulement une fois téléchargée. Quotas et fondu modifiables sans
 redémarrage.
 
 ## 🐳 Démarrage rapide avec Docker
@@ -93,9 +93,10 @@ Puis ouvrir `http://IP-DE-LA-MACHINE:3000` (lecteur), `/admin` et `/guest`.
   Soulseek d'un redémarrage à l'autre.
 - Toutes les variables de [Configuration](#configuration) s'utilisent de la
   même façon (`-e VARIABLE=valeur`), ou d'un bloc avec `--env-file .env`.
-- Architectures : `amd64` et `arm` 32 bits. sockseek ne publie pas de version
-  `arm64` ; sur cette architecture, l'image construite depuis les sources
-  fonctionne sans Soulseek.
+- Architectures : `amd64`, `arm64` et `arm` 32 bits.
+- sockseek 4.1.0 est inclus (jukebox 1.18.0 ou plus requis). Mise à jour complète
+  (Node.js, yt-dlp, bibliothèques) :
+  `docker compose build --pull --no-cache && docker compose up -d`.
 
 Commandes utiles :
 
@@ -299,6 +300,15 @@ Un appareil déjà inscrit retrouve toujours son pseudo ; l'admin peut le renomm
 ou le retirer (l'appareil peut alors s'inscrire à nouveau). Les codes restent
 valables. À la désactivation, les invités déjà connectés gardent leur accès, les
 nouveaux ont besoin d'un code.
+
+**Ajout d'une chanson** : la page invité est figée et le bouton affiche
+« Patienter » jusqu'à la réussite du téléchargement, ou « Erreur » avec la raison
+sur la chanson concernée. En cas d'échec, le jukebox fait un deuxième essai,
+tente une fois un autre utilisateur Soulseek, puis YouTube Music si
+`YOUTUBE_ENABLED=true`. Une autre source n'est utilisée que si titre, interprètes,
+version et durée (3 s près) concordent : ni remix, ni live, ni reprise. Si le
+serveur Soulseek tardait à répondre, un dernier essai a lieu 30 s plus tard. Les ajouts
+de l'admin restent immédiats.
 
 **Quotas dynamiques** (actifs par défaut) : la page `/admin` ajuste seule le
 quota et le délai, tant qu'elle reste ouverte. Décochez la case pour revenir aux
