@@ -1,6 +1,7 @@
 # ============= JUKEBOX - DOCKER COMPOSE =============
-# Version 1.9.0 - last updated: 29 December 2026
+# Version 1.10.0 - last updated: 30 December 2026
 # Changelog:
+#   1.10.0 - SOURCE_ORDER: search order of the sources (default navidrome,youtube,soulseek).
 #   1.9.0 - OPEN_PARTY: guests join with a nickname only (default true).
 #   1.8.0 - PRIORITY_FIRST_SONGS: first N songs of a guest go first in their round (default 1).
 #   1.7.0 - MAX_SONG_MINUTES: max length of a guest song (default 8, 0 = no limit).
@@ -39,6 +40,11 @@ services:
       PORT: 3000
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
 
+      # ----- Search order of the sources -----
+      # 2nd source: when the 1st gives fewer than 3 results. 3rd: only when
+      # the first two find nothing.
+      SOURCE_ORDER: ${SOURCE_ORDER:-navidrome,youtube,soulseek}
+
       # ----- Navidrome / Subsonic (external server) -----
       # Navidrome is not started here. Point this at wherever it actually runs.
       # host.docker.internal reaches a Navidrome running on the Docker host;
@@ -68,7 +74,6 @@ services:
       SOULSEEK_RATE_LIMIT: ${SOULSEEK_RATE_LIMIT:-30}
 
       # ----- YouTube Music (optional, via yt-dlp bundled in the image) -----
-      # Last fallback: searched only when Navidrome and Soulseek find nothing.
       YOUTUBE_ENABLED: ${YOUTUBE_ENABLED:-false}
       YOUTUBE_MAX_RESULTS: ${YOUTUBE_MAX_RESULTS:-10}
       YOUTUBE_SEARCH_TIMEOUT: ${YOUTUBE_SEARCH_TIMEOUT:-15}
@@ -130,7 +135,7 @@ volumes:
 #      cp .env.example .env
 #      nano .env
 #    Set NAVIDROME_URL to your existing Navidrome server, and
-#    SOULSEEK_USER / SOULSEEK_PASS for the Soulseek fallback.
+#    SOULSEEK_USER / SOULSEEK_PASS for Soulseek.
 #
 # 2. Start:
 #      docker compose up -d

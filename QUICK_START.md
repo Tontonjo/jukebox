@@ -1,6 +1,6 @@
 # 🚀 Jukebox — démarrage rapide
 
-> **Jukebox 1.17.0** · doc rév. 6 · 29 décembre 2026
+> **Jukebox 1.19.0** · doc rév. 7 · 30 décembre 2026
 > Node.js ≥ 18 requis. Vue d'ensemble : [README.md](README.md) · production :
 > [DEPLOYMENT.md](DEPLOYMENT.md)
 
@@ -46,9 +46,10 @@ identifie la personne : sans code valide, ni recherche ni ajout.
 
 ## Côté invité
 
-- Résultats Navidrome ; si la bibliothèque ne contient rien, repli **Soulseek**
-  (nécessite [sockseek](https://github.com/fiso64/sockseek) et un compte Soulseek
-  configurés dans `sockseek.conf`). Le démon démarre avec `npm start` et s'arrête
+- Résultats Navidrome, puis YouTube Music (`YOUTUBE_ENABLED=true`), puis
+  **Soulseek** : ordre modifiable dans /admin. Soulseek nécessite
+  [sockseek](https://github.com/fiso64/sockseek) et un compte configuré dans
+  `sockseek.conf`. Le démon démarre avec `npm start` et s'arrête
   avec lui — `SOCKSEEK_AUTOSTART=false` pour le gérer soi-même.
 - Une recherche Soulseek peut durer ~20 s : barre de progression, second clic
   pour annuler. Les fichiers téléchargés sont supprimés dès la fin de lecture.

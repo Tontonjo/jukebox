@@ -1,6 +1,6 @@
 # 🎵 Jukebox
 
-> **Jukebox 1.18.1** · doc rév. 23 · 29 décembre 2026
+> **Jukebox 1.20.1** · doc rév. 26 · 30 décembre 2026
 
 Jukebox web pour les soirées : un **écran de lecture** branché aux enceintes, un
 **panneau admin** qui commande tout, une **page invité** où les personnes
@@ -9,10 +9,12 @@ autorisées ajoutent leurs morceaux sous quota.
 <img width="1020" height="640" alt="image" src="https://github.com/user-attachments/assets/861d743f-5364-4690-9117-01fce50a4e94" />
 
 
-La musique vient de **Navidrome** ; à défaut, repli sur **Soulseek** (via
-[sockseek](https://github.com/fiso64/sockseek), fichiers supprimés après lecture),
-puis, en option, sur **YouTube Music** (via [yt-dlp](https://github.com/yt-dlp/yt-dlp)).
-Une source qui renvoie moins de 3 résultats fait aussi interroger la suivante.
+La musique vient de **Navidrome**, puis, en option, de **YouTube Music** (via
+[yt-dlp](https://github.com/yt-dlp/yt-dlp)) et de **Soulseek** (via
+[sockseek](https://github.com/fiso64/sockseek)), fichiers supprimés après lecture.
+L'ordre de priorité se choisit dans `/admin` ou par `SOURCE_ORDER` : la 2e source
+est interrogée si la 1re donne moins de 3 résultats, la 3e seulement si les deux
+premières ne trouvent rien.
 **Aucune base de données** : playlist, sessions et codes vivent en RAM et
 disparaissent au redémarrage — c'est voulu, l'outil est fait pour une soirée.
 
@@ -48,7 +50,7 @@ redémarrage.
 ## 🐳 Démarrage rapide avec Docker
 
 Image publiée : [`tontonjo/jukebox`](https://hub.docker.com/r/tontonjo/jukebox),
-avec **sockseek intégré** pour le repli Soulseek. Une seule commande, en
+avec **sockseek intégré** pour Soulseek. Une seule commande, en
 remplaçant les valeurs par les vôtres :
 
 ```bash
@@ -181,6 +183,7 @@ Tout dans `.env`, commenté en détail dans [`.env.example`](.env.example).
 | `ADMIN_PASSWORD` | `admin123` | **À changer impérativement** |
 | `PORT` / `NODE_ENV` | `3000` / `production` | Port d'écoute, mode d'exécution |
 | `PUBLIC_URL` | *(vide)* | Adresse publique du QR code et du lien invité. À renseigner derrière un proxy ou un domaine ; sinon détectée |
+| `SOURCE_ORDER` 🔥 | `navidrome,youtube,soulseek` | Ordre de priorité des sources. Une source inactive est ignorée : la suivante prend sa place |
 | `NAVIDROME_ENABLED` | `false` *(Docker : automatique)* | Active la source principale. Sous Docker, vide = activée si `NAVIDROME_USER` et `NAVIDROME_PASS` sont renseignés |
 | `NAVIDROME_URL` | `http://localhost:4533` | URL du serveur |
 | `NAVIDROME_USER` / `NAVIDROME_PASS` | — | Identifiants |
@@ -197,11 +200,11 @@ Tout dans `.env`, commenté en détail dans [`.env.example`](.env.example).
 Soirée permissive : `MAX_SONGS_PER_USER=5`, `COOLDOWN_MINUTES=2`.
 Stricte : `1` et `15`.
 
-### Soulseek (repli)
+### Soulseek
 
 | Variable | Défaut | Description |
 |----------|--------|-------------|
-| `SOULSEEK_ENABLED` | `true` *(Docker : automatique)* | Active le repli. Sous Docker, vide = activé si `SOULSEEK_USER` et `SOULSEEK_PASS` sont renseignés |
+| `SOULSEEK_ENABLED` | `true` *(Docker : automatique)* | Active la source. Sous Docker, vide = activée si `SOULSEEK_USER` et `SOULSEEK_PASS` sont renseignés |
 | `SOULSEEK_USER` / `SOULSEEK_PASS` | — | Compte Soulseek, **image Docker uniquement** (hors Docker : `~/.config/sockseek/sockseek.conf`) |
 | `SOCKSEEK_PATH` / `SOCKSEEK_REMOTE` | `sockseek` / `http://127.0.0.1:5030` | Exécutable et adresse du démon |
 | `SOCKSEEK_AUTOSTART` | `true` | Démarre le démon s'il n'écoute pas déjà |
@@ -213,11 +216,13 @@ Stricte : `1` et `15`.
 | `SOULSEEK_DELETE_AFTER_PLAY` | `true` | Supprime le fichier en fin de morceau |
 | `SOULSEEK_RATE_LIMIT` | `30` | Recherches max par fenêtre (Soulseek bannit 30 min au-delà d'environ 34 / 220 s) |
 
-### YouTube Music (dernier repli, optionnel)
+### YouTube Music (optionnel)
 
-Interrogé quand la source précédente (Soulseek, ou Navidrome sans Soulseek)
-renvoie moins de 3 résultats. Recherche sur
-YouTube Music (repli : recherche YouTube via yt-dlp), téléchargement par yt-dlp.
+Deux recherches en parallèle sur YouTube Music, avec et sans le filtre « Titres »,
+car la première omet parfois la chanson d'origine (repli : recherche YouTube via
+yt-dlp). Selon l'adresse du serveur, YouTube cache les chansons officielles : le
+jukebox prend alors la vidéo officielle de l'artiste. Un titre sans durée affichée
+est vérifié après le téléchargement. Téléchargement par yt-dlp.
 Les morceaux suivent le même circuit que Soulseek : dossier temporaire
 (`SOULSEEK_DOWNLOAD_DIR`), cache (`SOULSEEK_CACHE_DIR`), suppression après lecture.
 
@@ -346,7 +351,7 @@ Nginx (TLS, gzip) → Node.js / Express :3000
                     recherche · streaming · QR · paroles
                          ↓                    ↓
                     Navidrome            sockseek             yt-dlp
-                    (Subsonic)      (Soulseek, repli)  (YouTube Music, option)
+                    (Subsonic)      (Soulseek)         (YouTube Music, option)
                          ↓                    ↓
                  flux audio + métadonnées + LRClib
 ```

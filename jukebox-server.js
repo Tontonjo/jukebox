@@ -1,5 +1,18 @@
 // ============================================================
 //  Jukebox — serveur
+//  Version : 1.20.1 (2026-12-30)
+//    1.20.1 : YouTube Music : videos officielles des artistes acceptees.
+//            Selon l'adresse du serveur, YouTube cache les chansons et ne
+//            montre que ces videos. Titre correspondant place en tete.
+//  Version : 1.20.0 (2026-12-30)
+//    1.20.0 : YouTube Music : deux recherches en parallele, avec et sans le
+//            filtre « Songs ». La reponse filtree omet parfois la chanson
+//            d'origine, l'autre la fournit.
+//  Version : 1.19.0 (2026-12-30)
+//    1.19.0 : Ordre de priorite des sources au choix (SOURCE_ORDER, reglable
+//            en direct dans l'admin). Par defaut : Navidrome, YouTube Music,
+//            Soulseek. La 3e source n'est interrogee que si les deux
+//            premieres n'ont rien renvoye.
 //  Version : 1.18.1 (2026-12-29)
 //    1.18.1 : sockseek 4 : un utilisateur injoignable faisait attendre sans
 //            fin (nouvel essai interne toutes les 3 minutes). L'echec est de
@@ -153,6 +166,17 @@ app.use(express.json());
 app.use(cors());
 app.use(express.static('public'));
 
+// ============= ORDRE DES SOURCES =============
+const DEFAULT_SOURCE_ORDER = ['navidrome', 'youtube', 'soulseek'];
+
+// « navidrome,youtube,soulseek » -> liste. Les noms inconnus ou répétés sont
+// ignorés, les sources oubliées ajoutées à la fin dans l'ordre par défaut.
+function parseSourceOrder(texte) {
+  const noms = String(texte || '').toLowerCase().split(',').map(nom => nom.trim())
+    .filter(nom => DEFAULT_SOURCE_ORDER.includes(nom));
+  return [...new Set([...noms, ...DEFAULT_SOURCE_ORDER])];
+}
+
 // ============= CONFIGURATION =============
 const CONFIG = {
   // Admin
@@ -166,7 +190,7 @@ const CONFIG = {
     password: process.env.NAVIDROME_PASS || ''
   },
 
-  // Soulseek : utilisé en repli quand Navidrome ne trouve rien.
+  // Soulseek : place dans la recherche fixée par sourceOrder.
   // Passe par sockseek (https://github.com/fiso64/sockseek), en CLI ou en
   // mode démon. Le démon est fortement recommandé : il garde la connexion
   // Soulseek ouverte au lieu de se reconnecter à chaque recherche.
@@ -204,8 +228,7 @@ const CONFIG = {
     version: null
   },
 
-  // YouTube Music : dernier repli, interrogé seulement si Navidrome puis
-  // Soulseek ne trouvent rien. Optionnel : YOUTUBE_ENABLED=true.
+  // YouTube Music, optionnel : YOUTUBE_ENABLED=true.
   // Téléchargement par yt-dlp, l'outil qu'utilise aussi sockseek pour son
   // repli --yt-dlp. Les fichiers suivent le même circuit que Soulseek
   // (dossier temporaire, cache, suppression après lecture).
@@ -227,6 +250,9 @@ const CONFIG = {
     // Renseigné au démarrage
     version: null
   },
+
+  // Ordre dans lequel les sources sont interrogées (voir runSearch)
+  sourceOrder: parseSourceOrder(process.env.SOURCE_ORDER),
 
   // Ecran de lecture : effets optionnels, tous desactives par defaut
   display: {
@@ -756,7 +782,7 @@ async function navidromePlaylist(id) {
   };
 }
 
-// ============= SOULSEEK (repli quand Navidrome ne trouve rien) =============
+// ============= SOULSEEK =============
 // Recherche et téléchargement via sockseek. Les fichiers sont éphémères :
 // téléchargés à l'ajout, supprimés dès la fin de leur lecture.
 
@@ -1231,9 +1257,9 @@ function explainSockseekError(message) {
   return text;
 }
 
-// ============= YOUTUBE MUSIC (dernier repli) =============
-// Recherche : API interne du site YouTube Music, une seule requête qui
-// donne titre, artiste, album, durée et pochette. Si elle échoue (format
+// ============= YOUTUBE MUSIC =============
+// Recherche : API interne du site YouTube Music, deux requêtes en parallèle
+// (avec et sans filtre). Titre, artiste, album, durée et pochette. Si elles échouent (format
 // changé, refus), recherche YouTube classique via yt-dlp, moins précise
 // (l'artiste est la chaîne). Téléchargement : yt-dlp, par identifiant.
 
@@ -1377,14 +1403,104 @@ function youtubeMusicEntry(renderer) {
   return youtubeTrack({ videoId, title, artist: artists.join(', '), album, duration, thumbnail });
 }
 
-async function searchYoutubeMusic(query, signal) {
+// Réponse brute de YouTube Music. `params` : filtre du site, facultatif.
+async function youtubeMusicRequest(query, params, signal) {
   const response = await axios.post(YTM_SEARCH_URL,
-    { context: { client: YTM_CLIENT }, query, params: YTM_SONGS_FILTER },
+    { context: { client: YTM_CLIENT }, query, params },
     { headers: YTM_HEADERS, timeout: CONFIG.youtube.searchTimeoutMs, signal });
+  return response.data;
+}
 
-  return collectRenderers(response.data, 'musicResponsiveListItemRenderer')
+// Recherche avec le filtre « Songs » : durée et album connus
+async function searchYoutubeMusic(query, signal) {
+  const data = await youtubeMusicRequest(query, YTM_SONGS_FILTER, signal);
+  return collectRenderers(data, 'musicResponsiveListItemRenderer')
     .map(youtubeMusicEntry)
     .filter(Boolean);
+}
+
+// Meilleur résultat, présenté à part par le site : remis au format d'une ligne
+function cardAsRow(card) {
+  const watch = collectRenderers(card.title, 'watchEndpoint')[0] || {};
+  const column = text => ({ musicResponsiveListItemFlexColumnRenderer: { text } });
+  return {
+    playlistItemData: { videoId: watch.videoId },
+    flexColumns: [column(card.title), column(card.subtitle)],
+    thumbnail: card.thumbnail
+  };
+}
+
+// Tous les mots cherchés sont-ils dans l'artiste ou le titre ?
+function matchesQuery(track, query) {
+  const mots = netCache(query).split(' ').filter(Boolean);
+  const texte = netCache(`${track.artist} ${track.title}`);
+  return mots.length > 0 && mots.every(mot => texte.includes(mot));
+}
+
+// Recherche sans filtre, comme la recherche par défaut du site. Sont gardées
+// les chansons (« Song • Artiste ») et les vidéos officielles, publiées par
+// l'artiste : selon l'adresse du serveur, YouTube Music cache les chansons et
+// ne montre que ces vidéos. Le reste (vidéos d'internautes, podcasts...) est
+// écarté, comme les titres sans rapport avec la recherche. La durée manque
+// souvent : elle est alors vérifiée après le téléchargement.
+async function searchYoutubeMusicUnfiltered(query, signal) {
+  const data = await youtubeMusicRequest(query, undefined, signal);
+  const chansons = [];
+  const videos = [];
+
+  const rows = collectRenderers(data, 'musicCardShelfRenderer').map(cardAsRow)
+    .concat(collectRenderers(data, 'musicResponsiveListItemRenderer'));
+  for (const row of rows) {
+    const details = (((row.flexColumns || [])[1] || {}).musicResponsiveListItemFlexColumnRenderer || {}).text;
+    const type = runsText(details).split(' • ')[0].trim().toLowerCase();
+    const officielle = collectRenderers(details, 'pageType').some(page => /ARTIST/.test(page));
+    if (type !== 'song' && !(type === 'video' && officielle)) continue;
+    const track = youtubeMusicEntry(row);
+    if (track) (type === 'song' ? chansons : videos).push(track);
+  }
+
+  // Une chanson passe avant la vidéo du même titre, qui est alors inutile
+  const connues = new Set(chansons.map(cleCache));
+  const tracks = chansons.concat(videos.filter(track => !connues.has(cleCache(track))));
+  const trouves = tracks.filter(track => matchesQuery(track, query));
+  // Recherche mal orthographiée : on se fie au premier choix du site
+  return trouves.length ? trouves : tracks.slice(0, 1);
+}
+
+// Les deux recherches en parallèle : la réponse filtrée omet parfois la
+// chanson d'origine. Résultats alternés, en commençant par la réponse dont le
+// premier titre correspond à la recherche. Une seule réponse suffit.
+async function searchYoutubeMusicCombined(query, signal) {
+  const [filtree, libre] = await Promise.allSettled([
+    searchYoutubeMusic(query, signal),
+    searchYoutubeMusicUnfiltered(query, signal)
+  ]);
+  if (filtree.status === 'rejected' && libre.status === 'rejected') throw filtree.reason;
+  for (const [nom, reponse] of [['avec filtre', filtree], ['sans filtre', libre]]) {
+    if (reponse.status === 'rejected' && !(signal && signal.aborted)) {
+      console.error(`YouTube Music : recherche ${nom} impossible —`, reponse.reason.message);
+    }
+  }
+
+  const principaux = filtree.value || [];
+  // Déjà dans la réponse filtrée : cette version-là est plus complète (durée, album)
+  const ids = new Set(principaux.map(track => track.id));
+  const titres = new Set(principaux.map(cleCache));
+  const ajoutes = (libre.value || []).filter(track => !ids.has(track.id) && !titres.has(cleCache(track)));
+
+  const premier = liste => (liste.length ? `« ${liste[0].artist} - ${liste[0].title} »` : 'aucun');
+  console.log(`YouTube Music : avec filtre ${principaux.length} (1er : ${premier(principaux)}), `
+    + `ajoutés sans filtre ${ajoutes.length} (1er : ${premier(ajoutes)})`);
+
+  const ajoutesDabord = ajoutes.length > 0 && matchesQuery(ajoutes[0], query)
+    && !(principaux.length > 0 && matchesQuery(principaux[0], query));
+  const [a, b] = ajoutesDabord ? [ajoutes, principaux] : [principaux, ajoutes];
+  const results = [];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (a[i]) results.push(a[i]);
+    if (b[i]) results.push(b[i]);
+  }
+  return results;
 }
 
 // Repli : recherche YouTube classique, l'artiste est le nom de la chaîne
@@ -1413,7 +1529,7 @@ async function searchYoutube(query, signal) {
   let results = [];
 
   try {
-    results = await searchYoutubeMusic(query, signal);
+    results = await searchYoutubeMusicCombined(query, signal);
   } catch (error) {
     if (aborted()) return [];
     console.error('YouTube Music : recherche impossible —', error.message,
@@ -3035,9 +3151,8 @@ function guestUrl(req) {
   return `http://${lanAddress()}:${process.env.PORT || 3000}/guest`;
 }
 
-// Budget maximal d'une recherche, communique au client pour la barre de
-// progression. Quand Soulseek est disponible, il est TOUJOURS interroge en
-// dernier recours si Navidrome ne trouve rien : le budget annonce est alors
+// Budget maximal d'une recherche (toutes les sources interrogees), communique
+// au client pour la barre de progression. Avec Soulseek, le budget annonce est
 // exactement le delai de recherche Soulseek configure (CONFIG.soulseek.
 // searchTimeMs, reglable depuis le panneau admin), sans rien ajouter pour
 // Navidrome — ce dernier repond en pratique en une fraction de seconde, deja
@@ -3045,8 +3160,8 @@ function guestUrl(req) {
 // interne du processus (SOULSEEK_PROCESS_OVERHEAD_MS) ne rallonge jamais la
 // barre de progression, cf. commentaire sur runSockseek.
 // Si Soulseek n'est pas disponible, on retombe sur un budget fixe de 10 s
-// pour la seule recherche Navidrome. YouTube Music, interrogé en dernier,
-// ajoute son propre délai (YOUTUBE_SEARCH_TIMEOUT).
+// pour la seule recherche Navidrome. YouTube Music ajoute son propre délai
+// (YOUTUBE_SEARCH_TIMEOUT).
 function searchMaxDurationMs() {
   let total = soulseekAvailable() ? CONFIG.soulseek.searchTimeMs : 10000;
   if (youtubeAvailable()) total += CONFIG.youtube.searchTimeoutMs;
@@ -3068,6 +3183,7 @@ app.get('/api/config', (req, res) => {
       soulseek: soulseekAvailable(),
       youtube: youtubeAvailable()
     },
+    sourceOrder: CONFIG.sourceOrder,
     fallbackMode: CONFIG.fallback.mode,
     // Effets de l'ecran de lecture (et barre de reactions des invites)
     display: Object.assign({ reactionsList: REACTIONS }, CONFIG.display)
@@ -3184,52 +3300,64 @@ app.post('/api/reaction', (req, res) => {
 
 // ---- Recherche et ajout : logique commune aux invités et à l'admin ----
 
-// La bibliothèque locale d'abord, puis Soulseek, puis YouTube Music. Une
-// source qui renvoie moins de SEARCH_MIN_RESULTS resultats fait aussi
-// interroger la suivante ; les resultats de toutes s'additionnent.
+// Fonction de recherche et disponibilité de chaque source
+const SOURCES = {
+  navidrome: { search: searchNavidrome, available: () => CONFIG.navidrome.enabled },
+  youtube: { search: searchYoutube, available: youtubeAvailable },
+  soulseek: { search: searchSoulseek, available: soulseekAvailable }
+};
+
+// Les sources disponibles sont interrogées dans l'ordre de CONFIG.sourceOrder :
+//   - la 2e seulement si la 1re renvoie moins de SEARCH_MIN_RESULTS résultats ;
+//   - la 3e seulement si les deux premières n'ont rien renvoyé.
+// Les résultats s'additionnent, doublons retirés.
 const SEARCH_MIN_RESULTS = 3;
 
 async function runSearch(query, signal) {
-  const navidrome = await searchNavidrome(query);
+  const ordre = CONFIG.sourceOrder.filter(nom => SOURCES[nom].available());
+  const interrogees = [];
+  const results = [];
+  const dejaVus = new Set();
+  let trouves = 0;            // résultats renvoyés par les sources (cache non compté)
+  let cacheAjoute = false;
 
-  // Morceaux deja joues et gardes en cache, sauf s'ils sont dans Navidrome.
-  // Ils ne comptent pas comme un resultat : ils s'affichent apres Navidrome,
-  // en tete des sources suivantes.
-  const dejaVus = new Set(navidrome.map(trackKey));
-  const cache = chercherCache(query).filter(t => !dejaVus.has(trackKey(t)));
-  for (const t of cache) dejaVus.add(trackKey(t));
+  // Morceaux déjà joués et gardés en cache : disponibles tout de suite, ils
+  // passent avant ceux qu'il faudrait télécharger.
+  const ajouterCache = () => {
+    if (cacheAjoute) return;
+    cacheAjoute = true;
+    ajouter(chercherCache(query));
+  };
 
-  // Garde les morceaux pas encore proposes et les marque comme vus
-  const nouveaux = tracks => tracks.filter(t => {
-    const cle = trackKey(t);
-    if (dejaVus.has(cle)) return false;
-    dejaVus.add(cle);
-    return true;
-  });
-  const annule = () => signal && signal.aborted;
+  // Garde les morceaux que les sources précédentes n'ont pas déjà proposés
+  const ajouter = (tracks, garderVersions = false) => {
+    const connus = garderVersions ? new Set(dejaVus) : dejaVus;
+    for (const track of tracks) {
+      const cle = trackKey(track);
+      if (connus.has(cle)) continue;
+      dejaVus.add(cle);
+      results.push(track);
+    }
+  };
 
-  // Nombre de resultats de la derniere source interrogee
-  let dernierCompte = navidrome.length;
+  for (const nom of ordre) {
+    if (signal && signal.aborted) break;
+    if (interrogees.length === 1 && trouves >= SEARCH_MIN_RESULTS) break;
+    if (interrogees.length === 2 && trouves > 0) break;
 
-  let soulseek = [];
-  let searchedSoulseek = false;
-  if (dernierCompte < SEARCH_MIN_RESULTS && soulseekAvailable() && !annule()) {
-    searchedSoulseek = true;
-    soulseek = nouveaux(await searchSoulseek(query, signal));
-    dernierCompte = soulseek.length;
+    if (isDownloadSource(nom)) ajouterCache();
+    interrogees.push(nom);
+    const tracks = await SOURCES[nom].search(query, signal);
+    trouves += tracks.length;
+    // Navidrome : les versions d'un même titre (albums différents) restent listées
+    ajouter(tracks, nom === 'navidrome');
   }
-
-  let youtube = [];
-  let searchedYoutube = false;
-  if (dernierCompte < SEARCH_MIN_RESULTS && youtubeAvailable() && !annule()) {
-    searchedYoutube = true;
-    youtube = nouveaux(await searchYoutube(query, signal));
-  }
+  ajouterCache();
 
   return {
-    results: navidrome.concat(cache, soulseek, youtube),
-    searchedSoulseek,
-    searchedYoutube
+    results,
+    searchedSoulseek: interrogees.includes('soulseek'),
+    searchedYoutube: interrogees.includes('youtube')
   };
 }
 
@@ -3583,7 +3711,8 @@ app.get('/api/admin/settings', (req, res) => {
     maxSongMinutes: CONFIG.maxSongMinutes,
     openParty: CONFIG.openParty,
     fadeSeconds: CONFIG.fadeSeconds,
-    soulseekSearchSeconds: Math.round(CONFIG.soulseek.searchTimeMs / 1000)
+    soulseekSearchSeconds: Math.round(CONFIG.soulseek.searchTimeMs / 1000),
+    sourceOrder: CONFIG.sourceOrder
   });
 });
 
@@ -3646,10 +3775,20 @@ app.put('/api/admin/settings', (req, res) => {
     CONFIG.soulseek.searchTimeMs = Math.round(delai) * 1000;
   }
 
+  if (body.sourceOrder !== undefined) {
+    const ordre = body.sourceOrder;
+    if (!Array.isArray(ordre) || ordre.length !== DEFAULT_SOURCE_ORDER.length
+      || !DEFAULT_SOURCE_ORDER.every(nom => ordre.includes(nom))) {
+      return res.status(400).json({ error: `Priorité des sources : ${DEFAULT_SOURCE_ORDER.join(', ')}, chacune une fois` });
+    }
+    CONFIG.sourceOrder = [...ordre];
+  }
+
   console.log(`⚙ Réglages mis à jour : max=${CONFIG.maxSongsPerUser}, cooldown=${CONFIG.cooldownMinutes}min,`
     + ` file courte=${CONFIG.shortQueueSongs}, durée max=${CONFIG.maxSongMinutes}min, fondu=${CONFIG.fadeSeconds}s,`
     + ` open party=${CONFIG.openParty ? 'oui' : 'non'},`
-    + ` recherche Soulseek=${CONFIG.soulseek.searchTimeMs / 1000}s`);
+    + ` recherche Soulseek=${CONFIG.soulseek.searchTimeMs / 1000}s,`
+    + ` sources=${CONFIG.sourceOrder.join(' > ')}`);
 
   res.json({
     success: true,
@@ -3659,7 +3798,8 @@ app.put('/api/admin/settings', (req, res) => {
     maxSongMinutes: CONFIG.maxSongMinutes,
     openParty: CONFIG.openParty,
     fadeSeconds: CONFIG.fadeSeconds,
-    soulseekSearchSeconds: Math.round(CONFIG.soulseek.searchTimeMs / 1000)
+    soulseekSearchSeconds: Math.round(CONFIG.soulseek.searchTimeMs / 1000),
+    sourceOrder: CONFIG.sourceOrder
   });
 });
 
@@ -4560,6 +4700,7 @@ app.listen(PORT, async () => {
   console.log(`- Priorité: ${CONFIG.priorityFirstSongs > 0 ? CONFIG.priorityFirstSongs + ' première(s) chanson(s) de chaque invité en tête de tour' : 'aucune'}`);
   console.log(`- Durée max (invités): ${CONFIG.maxSongMinutes > 0 ? CONFIG.maxSongMinutes + ' min' : 'sans limite'}`);
   console.log(`- Fondu entre les chansons: ${CONFIG.fadeSeconds > 0 ? CONFIG.fadeSeconds + ' s' : 'désactivé'}`);
+  console.log(`- Ordre des sources: ${CONFIG.sourceOrder.join(' > ')}`);
   console.log(`- Navidrome: ${CONFIG.navidrome.enabled}`);
 
   // Musique d'attente : réglages du fichier, sinon ceux du .env
@@ -4586,7 +4727,7 @@ app.listen(PORT, async () => {
     CONFIG.soulseek.version = await detectSockseek();
 
     if (CONFIG.soulseek.version) {
-      console.log(`- Soulseek (repli): ${CONFIG.soulseek.version}`);
+      console.log(`- Soulseek: ${CONFIG.soulseek.version}`);
       console.log(`  Téléchargements: ${SOULSEEK_DIR}`);
       console.log(`  Suppression après lecture: ${CONFIG.soulseek.deleteAfterPlay ? 'oui' : 'non'}`);
 
@@ -4610,27 +4751,27 @@ app.listen(PORT, async () => {
         console.log('  ⚠ Les recherches fonctionneront en mode autonome, plus lent.');
       }
     } else {
-      console.log('- Soulseek (repli): DÉSACTIVÉ, sockseek introuvable');
+      console.log('- Soulseek: DÉSACTIVÉ, sockseek introuvable');
       console.log(`  ⚠ Commande testée: ${CONFIG.soulseek.sockseekPath} --version`);
       console.log('  ⚠ Indiquez son chemin via SOCKSEEK_PATH dans le .env.');
       console.log('  ⚠ Sans sockseek, seule la bibliothèque Navidrome est disponible.');
     }
   } else {
-    console.log('- Soulseek (repli): désactivé dans .env');
+    console.log('- Soulseek: désactivé dans .env');
   }
 
   if (CONFIG.youtube.enabled) {
     CONFIG.youtube.version = await detectYtDlp();
     if (CONFIG.youtube.version) {
-      console.log(`- YouTube Music (dernier repli): yt-dlp ${CONFIG.youtube.version}`);
+      console.log(`- YouTube Music: yt-dlp ${CONFIG.youtube.version}`);
       console.log(`  Moteur JavaScript: ${CONFIG.youtube.jsRuntime || 'réglage de yt-dlp'}`);
     } else {
-      console.log('- YouTube Music (dernier repli): DÉSACTIVÉ, yt-dlp introuvable');
+      console.log('- YouTube Music: DÉSACTIVÉ, yt-dlp introuvable');
       console.log(`  ⚠ Commande testée: ${CONFIG.youtube.ytdlpPath} --version`);
       console.log('  ⚠ Indiquez son chemin via YTDLP_PATH dans le .env.');
     }
   } else {
-    console.log('- YouTube Music (dernier repli): désactivé (YOUTUBE_ENABLED=true pour l\'activer)');
+    console.log('- YouTube Music: désactivé (YOUTUBE_ENABLED=true pour l\'activer)');
   }
 
   console.log(`- Accès invité: ${CONFIG.openParty

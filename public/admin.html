@@ -1,6 +1,9 @@
 <!DOCTYPE html>
 <!-- ═══════════════════════════════════════════════════════════════
      Jukebox — page Admin
+     Version 1.8.0 (30.12.2026)
+       1.8.0  Réglage « Priorité des sources » (flèches ▲▼, appliqué tout de
+              suite) : ordre de Navidrome, YouTube Music et Soulseek.
      Version 1.7.0 (29.12.2026)
        1.7.0  Interrupteur « Open party » dans la colonne des utilisateurs :
               les invités rejoignent avec un pseudo, sans code.
@@ -968,6 +971,55 @@
       border-top: 1px solid var(--border);
     }
 
+    /* Priorité des sources : une ligne par source, flèches à droite */
+    .source-title {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 12px 0 4px;
+    }
+
+    .source-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 6px 5px 10px;
+      margin-bottom: 4px;
+      border-radius: 10px;
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+    }
+
+    .source-name {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .source-name em {
+      font-style: normal;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .source-row.off .source-name {
+      opacity: 0.55;
+    }
+
+    .source-row button {
+      flex: none;
+      width: 32px;
+      min-width: 0;
+      height: 30px;
+      padding: 0;
+      font-size: 11px;
+    }
+
+    .source-help {
+      font-size: 10px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+
     /* En pilotage auto, plus rien à recommander à la main ; le bouton
        « Appliquer » reste, il sert encore au fondu et à la recherche. */
     .settings-box.auto #recoApply {
@@ -1321,6 +1373,11 @@
 
           <label for="setSoulseekSearch">Délai de recherche Soulseek (secondes)</label>
           <input type="number" id="setSoulseekSearch" min="5" max="120" step="1">
+
+          <div class="source-title">Priorité des sources (appliquée tout de suite)</div>
+          <div id="sourceOrder"></div>
+          <div class="source-help">La 2e est interrogée si la 1re donne moins de 3 résultats,
+            la 3e seulement si les deux premières ne trouvent rien.</div>
         </div>
       </div>
 
@@ -1801,10 +1858,13 @@
 
     // ============= QUOTAS GENERAUX =============
     async function loadSettings() {
-      if (settingsDirty) return;
+      if (settingsDirty || sourceOrderSaving) return;
       try {
         const response = await adminFetch(`${API_BASE}/admin/settings`);
         const data = await response.json();
+        if (sourceOrderSaving) return;   // réponse antérieure au changement en cours
+        sourceOrder = data.sourceOrder;
+        renderSourceOrder();
         document.getElementById('setMaxSongs').value = data.maxSongsPerUser;
         document.getElementById('setCooldown').value = data.cooldownMinutes;
         document.getElementById('setShortQueue').value = data.shortQueueSongs;
@@ -1821,6 +1881,60 @@
         afficherRecommandations();   // les pastilles se comparent aux valeurs fraîches
       } catch (error) {
         if (error.message !== 'unauthorized') console.error('Settings load error:', error);
+      }
+    }
+
+    // ---- Priorité des sources ----
+    const SOURCE_NAMES = { navidrome: '🎵 Navidrome', youtube: '▶️ YouTube Music', soulseek: '🎧 Soulseek' };
+    let sourceOrder = [];
+    let sourceStatus = {};           // source -> disponible, d'après /api/config
+    let sourceOrderSaving = false;
+
+    function renderSourceOrder() {
+      const html = sourceOrder.map((source, i) => {
+        const off = sourceStatus[source] === false;
+        return `
+          <div class="source-row${off ? ' off' : ''}">
+            <span class="source-name">${i + 1}. ${SOURCE_NAMES[source]}${off ? ' <em>(inactive)</em>' : ''}</span>
+            <button class="secondary" title="Monter" aria-label="Monter" ${i === 0 ? 'disabled' : ''}
+                    onclick="moveSource(${i}, -1)">▲</button>
+            <button class="secondary" title="Descendre" aria-label="Descendre" ${i === sourceOrder.length - 1 ? 'disabled' : ''}
+                    onclick="moveSource(${i}, 1)">▼</button>
+          </div>`;
+      }).join('');
+      const list = document.getElementById('sourceOrder');
+      // Rien n'a changé : ne pas remplacer un bouton en train d'être cliqué
+      if (list.dataset.html === html) return;
+      list.dataset.html = html;
+      list.innerHTML = html;
+    }
+
+    // Applique tout de suite, sans passer par « Appliquer »
+    async function moveSource(index, step) {
+      if (sourceOrderSaving) return;
+      const previous = sourceOrder;
+      const msgEl = document.getElementById('settingsMsg');
+      sourceOrder = [...previous];
+      [sourceOrder[index], sourceOrder[index + step]] = [sourceOrder[index + step], sourceOrder[index]];
+      sourceOrderSaving = true;
+      msgEl.textContent = '';
+      renderSourceOrder();
+      try {
+        const response = await adminFetch(`${API_BASE}/admin/settings`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sourceOrder })
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      } catch (error) {
+        sourceOrder = previous;
+        renderSourceOrder();
+        if (error.message !== 'unauthorized') {
+          msgEl.style.color = '#ff5c7a';
+          msgEl.textContent = 'Priorité des sources : réglage non enregistré';
+        }
+      } finally {
+        sourceOrderSaving = false;
       }
     }
 
@@ -2621,6 +2735,9 @@
 
         // Budget d'une recherche : sert a graduer la barre de progression
         if (config.searchMaxMs) searchMaxMs = config.searchMaxMs;
+
+        sourceStatus = config.sources;
+        renderSourceOrder();
 
         document.getElementById('serverStatus').innerHTML = `
           Max chansons/user: ${config.maxSongsPerUser}<br>
